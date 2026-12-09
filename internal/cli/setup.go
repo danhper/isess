@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -199,11 +198,19 @@ func runSetupWizard(ctx context.Context, cmd *cobra.Command, flags *appFlags, de
 func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlags, deps setupDeps) error {
 
 	out := ensureStdout(cmd)
-	in := cmd.InOrStdin()
-	if in == nil {
-		in = os.Stdin
+	prompter, err := newLinePrompter(cmd.InOrStdin(), out, !deps.skipTTYCheck && isInteractiveInput(cmd))
+	if err != nil {
+		return err
 	}
-	reader := bufio.NewReader(in)
+	defer prompter.Close()
+
+	syncPathCompleter := &pathCompleter{home: deps.homeDir}
+	sourcePathCompleter := &pathCompleter{
+		home:      deps.homeDir,
+		fileExts:  []string{".vscdb"},
+		commaList: true,
+	}
+	agentCompleter := &wordCompleter{words: []string{"claude", "codex", "cursor", "antigravity"}}
 
 	cfgPath := flags.configPath
 	if cfgPath == "" {
@@ -225,7 +232,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 
 	// Step 1: Machine name
-	machineName, err := promptLine(out, reader, "Machine name", cfg.MachineName)
+	machineName, err := prompter.PromptLine("Machine name", cfg.MachineName, nil)
 	if err != nil {
 		return err
 	}
@@ -238,8 +245,8 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
 		currentSync = cfg.Sync.FolderPath
 	}
-	syncPrompt := "Sync folder path (iCloud/Syncthing/Dropbox; Enter to skip, \"none\" to disable)"
-	syncVal, err := promptLine(out, reader, syncPrompt, currentSync)
+	syncPrompt := "Sync folder path (iCloud/Syncthing/Dropbox; Tab completes, Enter to skip, \"none\" to disable)"
+	syncVal, err := prompter.PromptLine(syncPrompt, currentSync, syncPathCompleter)
 	if err != nil {
 		return err
 	}
@@ -280,7 +287,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			fmt.Fprintf(out, "  - %-18s %s%s\n", label, strings.Join(shortPaths, ", "), syncLabel)
 		}
 		var err error
-		configureSources, err = promptYesNo(out, reader, "Reconfigure agent sources?", false)
+		configureSources, err = prompter.PromptYesNo("Reconfigure agent sources?", false)
 		if err != nil {
 			return err
 		}
@@ -317,7 +324,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 			for _, dc := range detected {
 				displayPaths := formatShortPaths(dc.Paths, deps.homeDir)
-				include, err := promptYesNo(out, reader, fmt.Sprintf("Include %s (%s)?", dc.Agent, displayPaths), true)
+				include, err := prompter.PromptYesNo(fmt.Sprintf("Include %s (%s)?", dc.Agent, displayPaths), true)
 				if err != nil {
 					return err
 				}
@@ -335,7 +342,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				}
 
 				namePrompt := fmt.Sprintf("  Account name for %s (%s) (optional)", dc.Agent, displayPaths)
-				name, err := promptLine(out, reader, namePrompt, suggestedName)
+				name, err := prompter.PromptLine(namePrompt, suggestedName, nil)
 				if err != nil {
 					return err
 				}
@@ -349,7 +356,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 					if name != "" {
 						label += "/" + name
 					}
-					syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
+					syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
 					if err != nil {
 						return err
 					}
@@ -371,14 +378,14 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			if len(newSources) == 0 {
 				addPrompt = "Add an agent source directory?"
 			}
-			addMore, err := promptYesNo(out, reader, addPrompt, len(newSources) == 0)
+			addMore, err := prompter.PromptYesNo(addPrompt, len(newSources) == 0)
 			if err != nil {
 				return err
 			}
 			if !addMore {
 				break
 			}
-			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", defaultAgent)
+			agRaw, err := prompter.PromptLine("  Agent (claude, codex, cursor, antigravity)", defaultAgent, agentCompleter)
 			if err != nil {
 				return err
 			}
@@ -390,7 +397,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			agKey := setupAgentKey(slug)
 			defaultAgent = agKey
 			defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
-			rawPaths, err := promptLine(out, reader, fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath)
+			rawPaths, err := prompter.PromptLine(fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath, sourcePathCompleter)
 			if err != nil {
 				return err
 			}
@@ -399,7 +406,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				fmt.Fprintln(out, "  Skipped (empty path).")
 				continue
 			}
-			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(agKey, parsedPaths[0], nil))
+			name, err := prompter.PromptLine("  Account name (e.g. work, personal)", suggestAccountName(agKey, parsedPaths[0], nil), nil)
 			if err != nil {
 				return err
 			}
@@ -409,7 +416,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				Paths: parsedPaths,
 			}
 			if syncConfigured {
-				syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
+				syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
 				if err != nil {
 					return err
 				}
@@ -452,7 +459,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	// Step 5: Install Agent Skill (SKILL.md)
 	fmt.Fprintln(out)
-	installSkill, err := promptYesNo(out, reader, "Install/update the isess agent skill (SKILL.md)?", true)
+	installSkill, err := prompter.PromptYesNo("Install/update the isess agent skill (SKILL.md)?", true)
 	if err != nil {
 		return err
 	}
@@ -472,8 +479,10 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				defaultIdx = append(defaultIdx, i)
 			}
 		}
-		picked, canceled, err := promptSkillSelectionReader(
-			out, reader, mgr, targets, statuses, defaultIdx,
+		picked, canceled, err := promptSkillSelectionFunc(
+			out,
+			func(p string) (string, error) { return prompter.ReadLine(p, nil) },
+			mgr, targets, statuses, defaultIdx,
 			"Select agents/accounts to install the `isess` skill for:",
 			"detected",
 		)
@@ -493,7 +502,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	// Step 6: Initial index (and sync if configured)
 	fmt.Fprintln(out)
-	doIndex, err := promptYesNo(out, reader, "Index local sessions now?", true)
+	doIndex, err := prompter.PromptYesNo("Index local sessions now?", true)
 	if err != nil {
 		return err
 	}
@@ -517,7 +526,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
 
 		if cfg.Sync.Backend != "" && cfg.Sync.FolderPath != "" {
-			doSync, serr := promptYesNo(out, reader, "Run initial sync now?", true)
+			doSync, serr := prompter.PromptYesNo("Run initial sync now?", true)
 			if serr != nil {
 				st.Close()
 				lk.Release()
@@ -547,7 +556,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			svcLabel = "Restart the background auto-indexer service so it watches updated sources?"
 		}
 	}
-	doService, err := promptYesNo(out, reader, svcLabel, true)
+	doService, err := prompter.PromptYesNo(svcLabel, true)
 	if err != nil {
 		return err
 	}
@@ -563,58 +572,6 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	fmt.Fprintln(out, "\nSetup complete! Try `isess status`, `isess list`, or `isess search <query>`.")
 	return nil
-}
-
-func promptLine(out io.Writer, reader *bufio.Reader, label, defaultVal string) (string, error) {
-	if defaultVal != "" {
-		fmt.Fprintf(out, "%s [%s]: ", label, defaultVal)
-	} else {
-		fmt.Fprintf(out, "%s: ", label)
-	}
-	line, err := reader.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	if errors.Is(err, io.EOF) && line == "" {
-		return "", io.EOF
-	}
-	val := strings.TrimSpace(line)
-	if val == "" {
-		return defaultVal, nil
-	}
-	return val, nil
-}
-
-func promptYesNo(out io.Writer, reader *bufio.Reader, label string, defaultYes bool) (bool, error) {
-	hint := "[y/N]"
-	if defaultYes {
-		hint = "[Y/n]"
-	}
-	for {
-		fmt.Fprintf(out, "%s %s: ", label, hint)
-		line, err := reader.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return false, err
-		}
-		if errors.Is(err, io.EOF) && line == "" {
-			return false, io.EOF
-		}
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans == "" {
-			return defaultYes, nil
-		}
-		switch ans {
-		case "y", "yes":
-			return true, nil
-		case "n", "no":
-			return false, nil
-		default:
-			if errors.Is(err, io.EOF) {
-				return false, io.EOF
-			}
-			fmt.Fprintln(out, "  Please enter y or n.")
-		}
-	}
 }
 
 type detectedCandidate struct {
