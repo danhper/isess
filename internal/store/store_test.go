@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,5 +92,135 @@ func TestStoreUpsertSearchAndFilters(t *testing.T) {
 	dirty, err = st.ListDirtyLocalSessions(ctx, "mach-a")
 	if err != nil || len(dirty) != 0 {
 		t.Fatalf("ListDirtyLocalSessions after push: len=%d err=%v", len(dirty), err)
+	}
+}
+
+func TestStoreV1MigrationAndAccountFilters(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+
+	// Simulate an existing schema v1 database without account/sync_enabled columns.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1DDL := `
+CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+INSERT INTO schema_meta(key, value) VALUES ('version', '1');
+CREATE TABLE sessions (
+	id TEXT PRIMARY KEY,
+	agent TEXT NOT NULL,
+	native_id TEXT NOT NULL,
+	machine_id TEXT NOT NULL,
+	machine_name TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	workspace_path TEXT NOT NULL DEFAULT '',
+	repo_name TEXT NOT NULL DEFAULT '',
+	git_branch TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	started_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	message_count INTEGER NOT NULL DEFAULT 0,
+	input_tokens INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+	files_touched TEXT NOT NULL DEFAULT '[]',
+	content_hash TEXT NOT NULL,
+	source_path TEXT NOT NULL DEFAULT '',
+	is_local INTEGER NOT NULL DEFAULT 1
+);
+INSERT INTO sessions (id, agent, native_id, machine_id, title, updated_at, message_count, content_hash, is_local)
+VALUES ('claude_code:legacy-1', 'claude_code', 'legacy-1', 'mach-a', 'Legacy session', 1700000000000, 1, 'hash-legacy', 1);
+`
+	if _, err := rawDB.Exec(v1DDL); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(v1 migration): %v", err)
+	}
+	defer st.Close()
+
+	// Legacy session should remain readable with empty account and sync enabled.
+	got, err := st.GetSessionBundle(ctx, "legacy-1")
+	if err != nil {
+		t.Fatalf("GetSessionBundle(legacy-1): %v", err)
+	}
+	if got.Session.Account != "" || got.Session.NoSync {
+		t.Fatalf("unexpected migrated legacy session: %+v", got.Session)
+	}
+
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
+	workBundle := &model.SessionBundle{
+		V:         model.BundleVersion,
+		Op:        model.OpUpsert,
+		SessionID: "claude_code:work-1",
+		Session: &model.Session{
+			ID:           "claude_code:work-1",
+			Agent:        "claude_code",
+			Account:      "work",
+			NativeID:     "work-1",
+			MachineID:    "mach-a",
+			Title:        "Work billing task",
+			UpdatedAt:    now,
+			MessageCount: 1,
+			NoSync:       true,
+		},
+		Messages: []model.Message{{Seq: 1, Role: "user", Content: "billing invoice fix"}},
+	}
+	workBundle.Session.ContentHash = model.ComputeHash(workBundle)
+
+	personalBundle := &model.SessionBundle{
+		V:         model.BundleVersion,
+		Op:        model.OpUpsert,
+		SessionID: "claude_code:pers-1",
+		Session: &model.Session{
+			ID:           "claude_code:pers-1",
+			Agent:        "claude_code",
+			Account:      "personal",
+			NativeID:     "pers-1",
+			MachineID:    "mach-a",
+			Title:        "Personal billing notes",
+			UpdatedAt:    now + 1000,
+			MessageCount: 1,
+		},
+		Messages: []model.Message{{Seq: 1, Role: "user", Content: "billing home budget"}},
+	}
+	personalBundle.Session.ContentHash = model.ComputeHash(personalBundle)
+
+	if _, err := st.UpsertSession(ctx, workBundle, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSession(ctx, personalBundle, true, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Search filtered by account (case-insensitive).
+	hits, err := st.Search(ctx, SearchQuery{Query: "billing", Account: "Personal"})
+	if err != nil || len(hits) != 1 || hits[0].Session.ID != "claude_code:pers-1" {
+		t.Fatalf("Search(account=Personal): %+v err=%v", hits, err)
+	}
+
+	// ListDirtyLocalSessions should exclude NoSync work session (but include legacy + personal).
+	dirty, err := st.ListDirtyLocalSessions(ctx, "mach-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range dirty {
+		if b.Session.ID == "claude_code:work-1" {
+			t.Fatalf("expected NoSync work-1 to be excluded from dirty list")
+		}
+	}
+
+	// Stats should report ByAccount counts.
+	stats, err := st.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.ByAccount["work"] != 1 || stats.ByAccount["personal"] != 1 {
+		t.Fatalf("unexpected Stats.ByAccount: %+v", stats.ByAccount)
 	}
 }

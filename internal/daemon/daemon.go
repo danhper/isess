@@ -17,9 +17,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/store"
 	isync "github.com/danhper/indexed-sessions/internal/sync"
 	"github.com/danhper/indexed-sessions/internal/sync/folder"
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/cursorcli"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
+	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -248,58 +246,40 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 
 func watchDirectories(cfg config.Config) []string {
 	var dirs []string
-	home, _ := os.UserHomeDir()
+	seen := make(map[string]bool)
 	addIfDir := func(p string) {
 		if p == "" {
 			return
 		}
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			dirs = append(dirs, p)
+		c := filepath.Clean(p)
+		if seen[c] {
+			return
+		}
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			seen[c] = true
+			dirs = append(dirs, c)
 		}
 	}
 
-	if cfg.Index.ClaudeProjectsDir != "" {
-		addIfDir(cfg.Index.ClaudeProjectsDir)
-	} else if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
-		addIfDir(filepath.Join(env, "projects"))
-	} else if home != "" {
-		addIfDir(filepath.Join(home, ".claude", "projects"))
-	}
-
-	if cfg.Index.CodexHomeDir != "" {
-		addIfDir(filepath.Join(cfg.Index.CodexHomeDir, "sessions"))
-	} else if env := os.Getenv("CODEX_HOME"); env != "" {
-		addIfDir(filepath.Join(env, "sessions"))
-	} else if home != "" {
-		addIfDir(filepath.Join(home, ".codex", "sessions"))
-	}
-
-	if len(cfg.Index.CursorStorePaths) > 0 {
-		for _, p := range cfg.Index.CursorStorePaths {
-			if info, err := os.Stat(p); err == nil {
-				if info.IsDir() {
-					dirs = append(dirs, p)
-				} else {
-					dirs = append(dirs, filepath.Dir(p))
-				}
+	var wantAgents map[vendors.Slug]bool
+	if len(cfg.Index.Agents) > 0 {
+		wantAgents = make(map[vendors.Slug]bool, len(cfg.Index.Agents))
+		for _, a := range cfg.Index.Agents {
+			if slug, ok := config.ParseAgentSlug(a); ok {
+				wantAgents[slug] = true
 			}
 		}
-	} else if def := cursortranscript.DefaultStorePath(); def != "" {
-		addIfDir(filepath.Dir(def))
-	}
-	if cfg.Index.CursorProjectsDir != "" {
-		addIfDir(cfg.Index.CursorProjectsDir)
-	} else if def := cursorcli.DefaultProjectsDir(); def != "" {
-		addIfDir(def)
 	}
 
-	agyRoots := cfg.Index.AntigravityRoots
-	if len(agyRoots) == 0 {
-		agyRoots = agytranscript.DefaultRoots()
-	}
-	for _, r := range agyRoots {
-		addIfDir(r)
-		addIfDir(filepath.Join(r, "brain"))
+	if sources, err := config.ResolveSources(cfg); err == nil {
+		for _, src := range sources {
+			if len(wantAgents) > 0 && !wantAgents[src.Agent] {
+				continue
+			}
+			for _, d := range src.WatchDirs() {
+				addIfDir(d)
+			}
+		}
 	}
 
 	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {

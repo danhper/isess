@@ -21,9 +21,10 @@ import (
 
 // Options controls a single indexing pass.
 type Options struct {
-	Agents []string // optional override filter (e.g. ["claude", "agy"])
-	Full   bool     // ignore ingest_cursors and re-index all discovered sessions
-	Since  time.Time
+	Agents   []string // optional override filter (e.g. ["claude", "agy"])
+	Accounts []string // optional account filter (e.g. ["personal"])
+	Full     bool     // ignore ingest_cursors and re-index all discovered sessions
+	Since    time.Time
 }
 
 // Report summarizes an indexing run.
@@ -32,6 +33,7 @@ type Report struct {
 	Indexed    int            `json:"indexed"`
 	Skipped    int            `json:"skipped"`
 	ByAgent    map[string]int `json:"by_agent"`
+	ByAccount  map[string]int `json:"by_account,omitempty"`
 	Errors     []string       `json:"errors,omitempty"`
 	DurationMs int64          `json:"duration_ms"`
 }
@@ -41,102 +43,161 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	start := time.Now()
 	rep := Report{ByAgent: make(map[string]int)}
 
-	var sources []vendors.Slug
+	var wantAgents map[vendors.Slug]bool
+	var agentSlugs []vendors.Slug
 	agentList := opts.Agents
 	if len(agentList) == 0 {
 		agentList = cfg.Index.Agents
 	}
-	for _, a := range agentList {
-		slug, ok := parseVendorSlug(a)
-		if !ok {
-			return rep, fmt.Errorf("unknown agent %q (use claude, codex, cursor, antigravity)", a)
-		}
-		sources = append(sources, slug)
-	}
-
-	if opts.Full {
-		if len(sources) == 0 {
-			_ = st.ClearCursors(ctx, "")
-		} else {
-			for _, src := range sources {
-				_ = st.ClearCursors(ctx, string(src))
+	if len(agentList) > 0 {
+		wantAgents = make(map[vendors.Slug]bool, len(agentList))
+		for _, a := range agentList {
+			slug, ok := config.ParseAgentSlug(a)
+			if !ok {
+				return rep, fmt.Errorf("unknown agent %q (use claude, codex, cursor, antigravity)", a)
+			}
+			if !wantAgents[slug] {
+				wantAgents[slug] = true
+				agentSlugs = append(agentSlugs, slug)
 			}
 		}
 	}
 
-	discOpts := sessions.DiscoverOptions{
-		Sources:           sources,
-		Since:             opts.Since,
-		ClaudeProjectsDir: cfg.Index.ClaudeProjectsDir,
-		CodexHomeDir:      cfg.Index.CodexHomeDir,
-		CursorStorePaths:  cfg.Index.CursorStorePaths,
-		CursorProjectsDir: cfg.Index.CursorProjectsDir,
-		AntigravityRoots:  cfg.Index.AntigravityRoots,
-		IncludeAgentRuns:  cfg.Index.IncludeAgentRuns,
+	var wantAccounts map[string]bool
+	if len(opts.Accounts) > 0 {
+		wantAccounts = make(map[string]bool, len(opts.Accounts))
+		for _, a := range opts.Accounts {
+			if k := strings.ToLower(strings.TrimSpace(a)); k != "" {
+				wantAccounts[k] = true
+			}
+		}
 	}
 
-	found, scanRep, err := sessions.DiscoverAll(discOpts)
+	resolved, err := config.ResolveSources(cfg)
 	if err != nil {
 		return rep, err
 	}
-	for _, sk := range scanRep.Skipped {
-		rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %s", sk.Path, sk.Reason))
-	}
-	rep.Discovered = len(found)
 
-	flatOpts := model.FlattenOptions{
-		MachineID:       cfg.MachineID,
-		MachineName:     cfg.MachineName,
-		MaxMessageBytes: cfg.Index.MaxMessageBytes,
+	var activeSources []config.ResolvedSource
+	for _, src := range resolved {
+		if len(wantAgents) > 0 && !wantAgents[src.Agent] {
+			continue
+		}
+		if len(wantAccounts) > 0 && !wantAccounts[strings.ToLower(src.Account)] {
+			continue
+		}
+		activeSources = append(activeSources, src)
 	}
 
-	for _, ds := range found {
+	if opts.Full && len(wantAccounts) == 0 {
+		if len(agentSlugs) == 0 {
+			_ = st.ClearCursors(ctx, "")
+		} else {
+			for _, slug := range agentSlugs {
+				_ = st.ClearCursors(ctx, string(slug))
+			}
+		}
+	}
+
+	seenSessions := make(map[string]bool)
+
+	for _, src := range activeSources {
 		if ctx.Err() != nil {
 			return rep, ctx.Err()
 		}
-		if isExcluded(ds.WorkingDir, cfg.Index.ExcludePaths) {
-			rep.Skipped++
+
+		discOpts := sessions.DiscoverOptions{
+			Sources:           []vendors.Slug{src.Agent},
+			Since:             opts.Since,
+			ClaudeProjectsDir: src.ClaudeProjectsDir,
+			CodexHomeDir:      src.CodexHomeDir,
+			CursorStorePaths:  src.CursorStorePaths,
+			CursorProjectsDir: src.CursorProjectsDir,
+			AntigravityRoots:  src.AntigravityRoots,
+			IncludeAgentRuns:  cfg.Index.IncludeAgentRuns,
+			NoDefaults:        true,
+		}
+
+		found, scanRep, err := sessions.DiscoverAll(discOpts)
+		if err != nil {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %v", src.DisplayLabel(), err))
 			continue
 		}
-
-		collectorKey := string(ds.Source)
-		sourceKey := ds.SessionID
-		if sourceKey == "" {
-			sourceKey = ds.Path
+		for _, sk := range scanRep.Skipped {
+			rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %s", sk.Path, sk.Reason))
 		}
-		fp := sessionFingerprint(ds)
+		rep.Discovered += len(found)
 
-		if !opts.Full && fp != "" {
-			if prev, ok, cerr := st.GetCursor(ctx, collectorKey, sourceKey); cerr == nil && ok && prev == fp {
+		flatOpts := model.FlattenOptions{
+			MachineID:       cfg.MachineID,
+			MachineName:     cfg.MachineName,
+			Account:         src.Account,
+			NoSync:          !src.SyncEnabled,
+			MaxMessageBytes: cfg.Index.MaxMessageBytes,
+		}
+
+		for _, ds := range found {
+			if ctx.Err() != nil {
+				return rep, ctx.Err()
+			}
+
+			collectorKey := string(ds.Source)
+			sourceKey := ds.SessionID
+			if sourceKey == "" {
+				sourceKey = ds.Path
+			}
+			dedupeKey := collectorKey + ":" + sourceKey
+			if seenSessions[dedupeKey] {
 				rep.Skipped++
 				continue
 			}
-		}
+			seenSessions[dedupeKey] = true
 
-		graph, _, merr := sessions.Map(ds)
-		if merr != nil {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("%s %s: %v", ds.Source, sourceKey, merr))
-			continue
-		}
-		bundle := model.FromGraph(ds, graph, flatOpts)
-		if isExcluded(bundle.Session.WorkspacePath, cfg.Index.ExcludePaths) {
-			rep.Skipped++
-			continue
-		}
+			if isExcluded(ds.WorkingDir, cfg.Index.ExcludePaths) {
+				rep.Skipped++
+				continue
+			}
 
-		changed, uerr := st.UpsertSession(ctx, bundle, true, cfg.Index.IndexThinking)
-		if uerr != nil {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("store %s: %v", bundle.Session.ID, uerr))
-			continue
-		}
-		if fp != "" {
-			_ = st.SetCursor(ctx, collectorKey, sourceKey, fp)
-		}
-		if changed {
-			rep.Indexed++
-			rep.ByAgent[collectorKey]++
-		} else {
-			rep.Skipped++
+			fp := sessionFingerprint(ds, src.Account, src.SyncEnabled)
+
+			if !opts.Full && fp != "" {
+				if prev, ok, cerr := st.GetCursor(ctx, collectorKey, sourceKey); cerr == nil && ok && prev == fp {
+					rep.Skipped++
+					continue
+				}
+			}
+
+			graph, _, merr := sessions.Map(ds)
+			if merr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("%s %s: %v", src.DisplayLabel(), sourceKey, merr))
+				continue
+			}
+			bundle := model.FromGraph(ds, graph, flatOpts)
+			if isExcluded(bundle.Session.WorkspacePath, cfg.Index.ExcludePaths) {
+				rep.Skipped++
+				continue
+			}
+
+			changed, uerr := st.UpsertSession(ctx, bundle, true, cfg.Index.IndexThinking)
+			if uerr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("store %s: %v", bundle.Session.ID, uerr))
+				continue
+			}
+			if fp != "" {
+				_ = st.SetCursor(ctx, collectorKey, sourceKey, fp)
+			}
+			if changed {
+				rep.Indexed++
+				rep.ByAgent[collectorKey]++
+				if src.Account != "" {
+					if rep.ByAccount == nil {
+						rep.ByAccount = make(map[string]int)
+					}
+					rep.ByAccount[src.Account]++
+				}
+			} else {
+				rep.Skipped++
+			}
 		}
 	}
 
@@ -144,8 +205,9 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	return rep, nil
 }
 
-func sessionFingerprint(ds cmodel.Session) string {
+func sessionFingerprint(ds cmodel.Session, account string, syncEnabled bool) string {
 	h := sha256.New()
+	fmt.Fprintf(h, "meta:%s:%t;", account, syncEnabled)
 	now := time.Now()
 	// Avoid caching a fingerprint for files modified within the last 2 seconds
 	// (classic racy-mtime window).
@@ -186,19 +248,4 @@ func isExcluded(path string, excludes []string) bool {
 		}
 	}
 	return false
-}
-
-func parseVendorSlug(raw string) (vendors.Slug, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "claude", "claude-code", "claude_code":
-		return vendors.ClaudeCode, true
-	case "codex":
-		return vendors.Codex, true
-	case "cursor":
-		return vendors.Cursor, true
-	case "agy", "antigravity":
-		return vendors.Antigravity, true
-	default:
-		return "", false
-	}
 }

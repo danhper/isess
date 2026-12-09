@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/danhper/indexed-sessions/internal/config"
 )
 
 func TestManagerInstallStatusUninstall(t *testing.T) {
@@ -239,5 +241,71 @@ func TestParseSelection(t *testing.T) {
 	}
 	if _, _, err := mgr.ParseSelection("unknown-agent", choices, nil); err == nil {
 		t.Fatalf("expected error for unknown agent")
+	}
+}
+
+func TestManagerMultiAccountSources(t *testing.T) {
+	home := t.TempDir()
+	workDir := filepath.Join(home, ".claude")
+	personalDir := filepath.Join(home, ".claude.personal")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(personalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &Manager{
+		HomeDir: home,
+		Getenv:  func(string) string { return "" },
+		GOOS:    "linux",
+		Content: []byte("# multi-account skill\n"),
+		Sources: []config.SourceConfig{
+			{Agent: "claude", Name: "work", Path: workDir},
+			{Agent: "claude", Name: "personal", Path: personalDir},
+		},
+	}
+
+	// Configured claude sources should replace default claude (2 claude + 3 others = 5).
+	targets := mgr.Targets()
+	if len(targets) != 5 {
+		t.Fatalf("expected 5 targets, got %d: %+v", len(targets), targets)
+	}
+	if targets[0].ID != "claude/work" || targets[1].ID != "claude/personal" {
+		t.Fatalf("unexpected claude targets: %+v", targets[:2])
+	}
+
+	// Resolving "claude" should match both accounts.
+	both, err := mgr.ResolveAgents([]string{"claude"})
+	if err != nil {
+		t.Fatalf("ResolveAgents(claude): %v", err)
+	}
+	if len(both) != 2 || both[0].ID != "claude/work" || both[1].ID != "claude/personal" {
+		t.Fatalf("expected both claude accounts, got %+v", both)
+	}
+
+	// Resolving "claude/personal" should match only the personal account.
+	one, err := mgr.ResolveAgents([]string{"claude/personal"})
+	if err != nil {
+		t.Fatalf("ResolveAgents(claude/personal): %v", err)
+	}
+	if len(one) != 1 || one[0].SkillFile != filepath.Join(personalDir, "skills", "isess", "SKILL.md") {
+		t.Fatalf("unexpected single-account target: %+v", one)
+	}
+
+	res, err := mgr.Install(both)
+	if err != nil {
+		t.Fatalf("Install(both): %v", err)
+	}
+	if len(res) != 2 || res[0].Action != "installed" || res[1].Action != "installed" {
+		t.Fatalf("unexpected install results: %+v", res)
+	}
+	for _, p := range []string{
+		filepath.Join(workDir, "skills", "isess", "SKILL.md"),
+		filepath.Join(personalDir, "skills", "isess", "SKILL.md"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected installed skill at %s: %v", p, err)
+		}
 	}
 }
