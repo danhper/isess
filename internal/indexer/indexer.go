@@ -107,15 +107,15 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 		}
 
 		discOpts := sessions.DiscoverOptions{
-			Sources:           []vendors.Slug{src.Agent},
-			Since:             opts.Since,
-			ClaudeProjectsDir: src.ClaudeProjectsDir,
-			CodexHomeDir:      src.CodexHomeDir,
-			CursorStorePaths:  src.CursorStorePaths,
-			CursorProjectsDir: src.CursorProjectsDir,
-			AntigravityRoots:  src.AntigravityRoots,
-			IncludeAgentRuns:  cfg.Index.IncludeAgentRuns,
-			NoDefaults:        true,
+			Sources:            []vendors.Slug{src.Agent},
+			Since:              opts.Since,
+			ClaudeProjectsDirs: src.ClaudeProjectsDirs,
+			CodexHomeDirs:      src.CodexHomeDirs,
+			CursorStorePaths:   src.CursorStorePaths,
+			CursorProjectsDirs: src.CursorProjectsDirs,
+			AntigravityRoots:   src.AntigravityRoots,
+			IncludeAgentRuns:   cfg.Index.IncludeAgentRuns,
+			NoDefaults:         true,
 		}
 
 		found, scanRep, err := sessions.DiscoverAll(discOpts)
