@@ -364,19 +364,24 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string, deletedAt i
 
 // ListQuery filters sessions returned by ListSessions.
 type ListQuery struct {
-	Agent     string
-	Repo      string
-	Workspace string
-	Machine   string
-	Since     time.Time
-	Until     time.Time
-	Limit     int
-	Offset    int
+	Agent       string
+	Repo        string
+	Workspace   string
+	Machine     string
+	Since       time.Time
+	Until       time.Time
+	MinMessages int
+	Limit       int
+	Offset      int
 }
 
 // ListSessions returns sessions matching q ordered by updated_at DESC.
 func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session, error) {
 	where, args := buildSessionFilters("s", q.Agent, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
+	if q.MinMessages > 0 {
+		where = append(where, "s.message_count >= ?")
+		args = append(args, q.MinMessages)
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 50
