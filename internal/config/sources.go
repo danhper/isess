@@ -40,8 +40,8 @@ func (c *Config) validate() error {
 		if _, ok := ParseAgentSlug(s.Agent); !ok {
 			return fmt.Errorf("index.sources[%d]: unknown agent %q (use claude, codex, cursor, antigravity)", i, s.Agent)
 		}
-		if strings.TrimSpace(s.Path) == "" {
-			return fmt.Errorf("index.sources[%d]: path is required", i)
+		if len(s.AllPaths()) == 0 {
+			return fmt.Errorf("index.sources[%d]: paths (or path) is required", i)
 		}
 	}
 	return nil
@@ -53,16 +53,16 @@ func (c *Config) validate() error {
 // OS defaults.
 type ResolvedSource struct {
 	Agent       vendors.Slug
-	Account     string // optional account label (e.g. "work", "personal"); empty for default
-	RootDir     string // agent root directory (e.g. ~/.claude, ~/.codex, ~/.cursor) if applicable
+	Account     string   // optional account label (e.g. "work", "personal"); empty for default
+	RootDirs    []string // agent root directories (e.g. ~/.claude, ~/.codex, ~/.cursor) if applicable
 	SyncEnabled bool
 	Configured  bool // true when produced from [[index.sources]]
 
-	ClaudeProjectsDir string
-	CodexHomeDir      string
-	CursorStorePaths  []string
-	CursorProjectsDir string
-	AntigravityRoots  []string
+	ClaudeProjectsDirs []string
+	CodexHomeDirs      []string
+	CursorStorePaths   []string
+	CursorProjectsDirs []string
+	AntigravityRoots   []string
 }
 
 // DisplayLabel returns a human-readable identifier for this source (e.g.
@@ -89,16 +89,20 @@ func (s ResolvedSource) DetectedPaths() []string {
 
 	switch s.Agent {
 	case vendors.ClaudeCode:
-		addIfExists(s.ClaudeProjectsDir)
+		for _, p := range s.ClaudeProjectsDirs {
+			addIfExists(p)
+		}
 	case vendors.Codex:
-		if s.CodexHomeDir != "" {
-			addIfExists(filepath.Join(s.CodexHomeDir, "sessions"))
+		for _, h := range s.CodexHomeDirs {
+			addIfExists(filepath.Join(h, "sessions"))
 		}
 	case vendors.Cursor:
 		for _, p := range s.CursorStorePaths {
 			addIfExists(p)
 		}
-		addIfExists(s.CursorProjectsDir)
+		for _, p := range s.CursorProjectsDirs {
+			addIfExists(p)
+		}
 	case vendors.Antigravity:
 		for _, r := range s.AntigravityRoots {
 			addIfExists(r)
@@ -127,10 +131,12 @@ func (s ResolvedSource) WatchDirs() []string {
 
 	switch s.Agent {
 	case vendors.ClaudeCode:
-		addDirOrParent(s.ClaudeProjectsDir, s.RootDir)
+		for _, p := range s.ClaudeProjectsDirs {
+			addDirOrParent(p, filepath.Dir(p))
+		}
 	case vendors.Codex:
-		if s.CodexHomeDir != "" {
-			addDirOrParent(filepath.Join(s.CodexHomeDir, "sessions"), s.CodexHomeDir)
+		for _, h := range s.CodexHomeDirs {
+			addDirOrParent(filepath.Join(h, "sessions"), h)
 		}
 	case vendors.Cursor:
 		for _, p := range s.CursorStorePaths {
@@ -142,7 +148,9 @@ func (s ResolvedSource) WatchDirs() []string {
 				}
 			}
 		}
-		addDirOrParent(s.CursorProjectsDir, s.RootDir)
+		for _, p := range s.CursorProjectsDirs {
+			addDirOrParent(p, filepath.Dir(p))
+		}
 	case vendors.Antigravity:
 		for _, r := range s.AntigravityRoots {
 			if info, err := os.Stat(r); err == nil && info.IsDir() {
@@ -197,7 +205,6 @@ func resolveSourcesWith(
 }
 
 func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource {
-	p := filepath.Clean(expandHome(strings.TrimSpace(sc.Path)))
 	rs := ResolvedSource{
 		Agent:       slug,
 		Account:     strings.TrimSpace(sc.Name),
@@ -205,51 +212,60 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 		Configured:  true,
 	}
 
-	switch slug {
-	case vendors.ClaudeCode:
-		if filepath.Base(p) == "projects" {
-			rs.ClaudeProjectsDir = p
-			rs.RootDir = filepath.Dir(p)
-		} else {
-			rs.RootDir = p
-			rs.ClaudeProjectsDir = filepath.Join(p, "projects")
-		}
+	for _, p := range sc.AllPaths() {
+		switch slug {
+		case vendors.ClaudeCode:
+			if filepath.Base(p) == "projects" {
+				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, p)
+				rs.RootDirs = append(rs.RootDirs, filepath.Dir(p))
+			} else {
+				rs.RootDirs = append(rs.RootDirs, p)
+				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, filepath.Join(p, "projects"))
+			}
 
-	case vendors.Codex:
-		if filepath.Base(p) == "sessions" {
-			rs.CodexHomeDir = filepath.Dir(p)
-			rs.RootDir = filepath.Dir(p)
-		} else {
-			rs.CodexHomeDir = p
-			rs.RootDir = p
-		}
+		case vendors.Codex:
+			if filepath.Base(p) == "sessions" {
+				parent := filepath.Dir(p)
+				rs.CodexHomeDirs = append(rs.CodexHomeDirs, parent)
+				rs.RootDirs = append(rs.RootDirs, parent)
+			} else {
+				rs.CodexHomeDirs = append(rs.CodexHomeDirs, p)
+				rs.RootDirs = append(rs.RootDirs, p)
+			}
 
-	case vendors.Cursor:
-		if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
-			rs.CursorStorePaths = []string{p}
-		} else if filepath.Base(p) == "projects" {
-			rs.CursorProjectsDir = p
-			rs.RootDir = filepath.Dir(p)
-		} else {
-			rs.RootDir = p
-			rs.CursorProjectsDir = filepath.Join(p, "projects")
-			for _, cand := range []string{
-				filepath.Join(p, "state.vscdb"),
-				filepath.Join(p, "globalStorage", "state.vscdb"),
-				filepath.Join(p, "User", "globalStorage", "state.vscdb"),
-			} {
-				if isRegularFile(cand) {
-					rs.CursorStorePaths = append(rs.CursorStorePaths, cand)
-					break
+		case vendors.Cursor:
+			if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
+				rs.CursorStorePaths = append(rs.CursorStorePaths, p)
+			} else if filepath.Base(p) == "projects" {
+				rs.CursorProjectsDirs = append(rs.CursorProjectsDirs, p)
+				rs.RootDirs = append(rs.RootDirs, filepath.Dir(p))
+			} else {
+				rs.RootDirs = append(rs.RootDirs, p)
+				rs.CursorProjectsDirs = append(rs.CursorProjectsDirs, filepath.Join(p, "projects"))
+				for _, cand := range []string{
+					filepath.Join(p, "state.vscdb"),
+					filepath.Join(p, "globalStorage", "state.vscdb"),
+					filepath.Join(p, "User", "globalStorage", "state.vscdb"),
+				} {
+					if isRegularFile(cand) {
+						rs.CursorStorePaths = append(rs.CursorStorePaths, cand)
+						break
+					}
 				}
 			}
-		}
 
-	case vendors.Antigravity:
-		rs.RootDir = p
-		rs.AntigravityRoots = []string{p}
+		case vendors.Antigravity:
+			rs.RootDirs = append(rs.RootDirs, p)
+			rs.AntigravityRoots = append(rs.AntigravityRoots, p)
+		}
 	}
 
+	rs.RootDirs = dedupePaths(rs.RootDirs)
+	rs.ClaudeProjectsDirs = dedupePaths(rs.ClaudeProjectsDirs)
+	rs.CodexHomeDirs = dedupePaths(rs.CodexHomeDirs)
+	rs.CursorStorePaths = dedupePaths(rs.CursorStorePaths)
+	rs.CursorProjectsDirs = dedupePaths(rs.CursorProjectsDirs)
+	rs.AntigravityRoots = dedupePaths(rs.AntigravityRoots)
 	return rs
 }
 
@@ -271,36 +287,36 @@ func resolveDefaultSource(
 		switch {
 		case cfg.Index.ClaudeProjectsDir != "":
 			p := filepath.Clean(cfg.Index.ClaudeProjectsDir)
-			rs.ClaudeProjectsDir = p
+			rs.ClaudeProjectsDirs = []string{p}
 			if filepath.Base(p) == "projects" {
-				rs.RootDir = filepath.Dir(p)
+				rs.RootDirs = []string{filepath.Dir(p)}
 			} else {
-				rs.RootDir = p
+				rs.RootDirs = []string{p}
 			}
 		case strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")) != "":
 			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))))
-			rs.RootDir = root
-			rs.ClaudeProjectsDir = filepath.Join(root, "projects")
+			rs.RootDirs = []string{root}
+			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
 		case home != "":
 			root := filepath.Join(home, ".claude")
-			rs.RootDir = root
-			rs.ClaudeProjectsDir = filepath.Join(root, "projects")
+			rs.RootDirs = []string{root}
+			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
 		}
 
 	case vendors.Codex:
 		switch {
 		case cfg.Index.CodexHomeDir != "":
 			root := filepath.Clean(cfg.Index.CodexHomeDir)
-			rs.CodexHomeDir = root
-			rs.RootDir = root
+			rs.CodexHomeDirs = []string{root}
+			rs.RootDirs = []string{root}
 		case strings.TrimSpace(getenv("CODEX_HOME")) != "":
 			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CODEX_HOME"))))
-			rs.CodexHomeDir = root
-			rs.RootDir = root
+			rs.CodexHomeDirs = []string{root}
+			rs.RootDirs = []string{root}
 		case home != "":
 			root := filepath.Join(home, ".codex")
-			rs.CodexHomeDir = root
-			rs.RootDir = root
+			rs.CodexHomeDirs = []string{root}
+			rs.RootDirs = []string{root}
 		}
 
 	case vendors.Cursor:
@@ -315,16 +331,16 @@ func resolveDefaultSource(
 		}
 		if cfg.Index.CursorProjectsDir != "" {
 			p := filepath.Clean(cfg.Index.CursorProjectsDir)
-			rs.CursorProjectsDir = p
+			rs.CursorProjectsDirs = []string{p}
 			if filepath.Base(p) == "projects" {
-				rs.RootDir = filepath.Dir(p)
+				rs.RootDirs = []string{filepath.Dir(p)}
 			} else {
-				rs.RootDir = p
+				rs.RootDirs = []string{p}
 			}
 		} else if home != "" {
 			root := filepath.Join(home, ".cursor")
-			rs.RootDir = root
-			rs.CursorProjectsDir = filepath.Join(root, "projects")
+			rs.RootDirs = []string{root}
+			rs.CursorProjectsDirs = []string{filepath.Join(root, "projects")}
 		}
 
 	case vendors.Antigravity:

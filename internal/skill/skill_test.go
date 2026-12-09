@@ -261,18 +261,27 @@ func TestManagerMultiAccountSources(t *testing.T) {
 		GOOS:    "linux",
 		Content: []byte("# multi-account skill\n"),
 		Sources: []config.SourceConfig{
-			{Agent: "claude", Name: "work", Path: workDir},
-			{Agent: "claude", Name: "personal", Path: personalDir},
+			{Agent: "claude", Name: "work", Paths: []string{workDir}},
+			{Agent: "claude", Name: "personal", Paths: []string{personalDir}},
+			{Agent: "antigravity", Name: "work", Paths: []string{
+				filepath.Join(home, ".gemini", "antigravity"),
+				filepath.Join(home, ".gemini", "antigravity-cli"),
+			}},
 		},
 	}
 
-	// Configured claude sources should replace default claude (2 claude + 3 others = 5).
+	// Configured claude (2) + antigravity (1 deduplicated skill file) + default codex & cursor (2) = 5.
 	targets := mgr.Targets()
 	if len(targets) != 5 {
 		t.Fatalf("expected 5 targets, got %d: %+v", len(targets), targets)
 	}
 	if targets[0].ID != "claude/work" || targets[1].ID != "claude/personal" {
 		t.Fatalf("unexpected claude targets: %+v", targets[:2])
+	}
+	// Both antigravity and antigravity-cli under ~/.gemini should collapse into one ~/.gemini/config skill target.
+	agyTarget := targets[4]
+	if agyTarget.ID != "antigravity/work" || agyTarget.SkillFile != filepath.Join(home, ".gemini", "config", "skills", "isess", "SKILL.md") {
+		t.Fatalf("unexpected antigravity target: %+v", agyTarget)
 	}
 
 	// Resolving "claude" should match both accounts.

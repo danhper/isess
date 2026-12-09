@@ -124,7 +124,7 @@ func (m *Manager) Targets() []Target {
 
 	byAgent := make(map[vendors.Slug][]config.SourceConfig)
 	for _, sc := range m.Sources {
-		if slug, ok := config.ParseAgentSlug(sc.Agent); ok && strings.TrimSpace(sc.Path) != "" {
+		if slug, ok := config.ParseAgentSlug(sc.Agent); ok && len(sc.AllPaths()) > 0 {
 			byAgent[slug] = append(byAgent[slug], sc)
 		}
 	}
@@ -144,43 +144,8 @@ func (m *Manager) Targets() []Target {
 
 	mkConfiguredTargets := func(slug vendors.Slug, baseID, baseDisplay string, baseAliases []string, list []config.SourceConfig) []Target {
 		var out []Target
-		seenFiles := make(map[string]bool)
+		idxByFile := make(map[string]int)
 		for _, sc := range list {
-			p := filepath.Clean(expandHomeDir(strings.TrimSpace(sc.Path), home))
-			var skillsParent string
-			switch slug {
-			case vendors.ClaudeCode:
-				if filepath.Base(p) == "projects" {
-					skillsParent = filepath.Dir(p)
-				} else {
-					skillsParent = p
-				}
-			case vendors.Codex:
-				if filepath.Base(p) == "sessions" {
-					skillsParent = filepath.Dir(p)
-				} else {
-					skillsParent = p
-				}
-			case vendors.Cursor:
-				if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
-					continue
-				}
-				if filepath.Base(p) == "projects" {
-					skillsParent = filepath.Dir(p)
-				} else {
-					skillsParent = p
-				}
-			case vendors.Antigravity:
-				if filepath.Base(p) == "antigravity" && filepath.Base(filepath.Dir(p)) == ".gemini" {
-					skillsParent = filepath.Join(filepath.Dir(p), "config")
-				} else {
-					skillsParent = p
-				}
-			}
-			if skillsParent == "" {
-				continue
-			}
-
 			account := strings.TrimSpace(sc.Name)
 			id := baseID
 			display := baseDisplay
@@ -193,12 +158,51 @@ func (m *Manager) Targets() []Target {
 					aliases = append(aliases, a+"/"+account, a+":"+account)
 				}
 			}
-			t := mkTarget(id, account, display, aliases, skillsParent, []string{skillsParent, p})
-			if seenFiles[t.SkillFile] {
-				continue
+			for _, rawPath := range sc.AllPaths() {
+				p := filepath.Clean(expandHomeDir(rawPath, home))
+				var skillsParent string
+				switch slug {
+				case vendors.ClaudeCode:
+					if filepath.Base(p) == "projects" {
+						skillsParent = filepath.Dir(p)
+					} else {
+						skillsParent = p
+					}
+				case vendors.Codex:
+					if filepath.Base(p) == "sessions" {
+						skillsParent = filepath.Dir(p)
+					} else {
+						skillsParent = p
+					}
+				case vendors.Cursor:
+					if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
+						continue
+					}
+					if filepath.Base(p) == "projects" {
+						skillsParent = filepath.Dir(p)
+					} else {
+						skillsParent = p
+					}
+				case vendors.Antigravity:
+					base := filepath.Base(p)
+					if (base == "antigravity" || base == "antigravity-cli") && filepath.Base(filepath.Dir(p)) == ".gemini" {
+						skillsParent = filepath.Join(filepath.Dir(p), "config")
+					} else {
+						skillsParent = p
+					}
+				}
+				if skillsParent == "" {
+					continue
+				}
+
+				t := mkTarget(id, account, display, aliases, skillsParent, []string{skillsParent, p})
+				if prevIdx, exists := idxByFile[t.SkillFile]; exists {
+					out[prevIdx].DetectPaths = append(out[prevIdx].DetectPaths, p)
+					continue
+				}
+				idxByFile[t.SkillFile] = len(out)
+				out = append(out, t)
 			}
-			seenFiles[t.SkillFile] = true
-			out = append(out, t)
 		}
 		return out
 	}

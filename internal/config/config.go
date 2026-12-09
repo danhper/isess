@@ -25,11 +25,39 @@ type Config struct {
 // SourceConfig configures one named or custom agent account/storage directory.
 // When any [[index.sources]] entries exist for a given agent, they replace the
 // default discovery path for that agent while leaving other agents unaffected.
+// Use Paths (or single-path shorthand Path) to list one or more directories
+// belonging to the same account (for example, Antigravity + Antigravity CLI,
+// or Cursor IDE + Cursor CLI).
 type SourceConfig struct {
-	Agent string `toml:"agent"`          // claude, codex, cursor, antigravity (aliases accepted)
-	Name  string `toml:"name,omitempty"` // optional account label (e.g. "work", "personal")
-	Path  string `toml:"path"`           // agent root dir (e.g. ~/.claude, ~/.claude.personal) or store path
-	Sync  *bool  `toml:"sync,omitempty"` // nil/true = push to sync store; false = local-only
+	Agent string   `toml:"agent"`           // claude, codex, cursor, antigravity (aliases accepted)
+	Name  string   `toml:"name,omitempty"`  // optional account label (e.g. "work", "personal")
+	Paths []string `toml:"paths,omitempty"` // root/store paths belonging to this account
+	Path  string   `toml:"path,omitempty"`  // optional single-path shorthand (merged with Paths)
+	Sync  *bool    `toml:"sync,omitempty"`  // nil/true = push to sync store; false = local-only
+}
+
+// AllPaths returns all non-empty, ~-expanded, deduplicated paths configured on
+// this source (combining Paths and the single-path Path shorthand).
+func (s SourceConfig) AllPaths() []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		p = filepath.Clean(expandHome(p))
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	for _, p := range s.Paths {
+		add(p)
+	}
+	add(s.Path)
+	return out
 }
 
 // SyncEnabled reports whether sessions from this source should be pushed to the
@@ -194,7 +222,20 @@ func (c *Config) normalize() {
 	for i, s := range c.Index.Sources {
 		c.Index.Sources[i].Agent = strings.TrimSpace(s.Agent)
 		c.Index.Sources[i].Name = strings.TrimSpace(s.Name)
-		c.Index.Sources[i].Path = expandHome(strings.TrimSpace(s.Path))
+		if strings.TrimSpace(s.Path) != "" {
+			c.Index.Sources[i].Path = expandHome(strings.TrimSpace(s.Path))
+		} else {
+			c.Index.Sources[i].Path = ""
+		}
+		if len(s.Paths) > 0 {
+			cleaned := make([]string, 0, len(s.Paths))
+			for _, p := range s.Paths {
+				if tp := strings.TrimSpace(p); tp != "" {
+					cleaned = append(cleaned, expandHome(tp))
+				}
+			}
+			c.Index.Sources[i].Paths = cleaned
+		}
 	}
 	if c.Index.ClaudeProjectsDir != "" {
 		c.Index.ClaudeProjectsDir = expandHome(c.Index.ClaudeProjectsDir)
