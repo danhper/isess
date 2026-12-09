@@ -1,12 +1,29 @@
 package cli
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 
+	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/indexed-sessions/internal/daemon"
+	"github.com/danhper/indexed-sessions/internal/indexer"
+	"github.com/danhper/indexed-sessions/internal/skill"
+	"github.com/danhper/indexed-sessions/skills"
 	"github.com/spf13/cobra"
 )
 
 const setupGuideText = `# isess Setup & Configuration Guide
+
+Run ` + "`isess setup`" + ` in an interactive terminal for a guided walkthrough, or follow
+the steps below for manual / agent-driven setup.
 
 isess indexes coding-agent sessions from Claude Code, Codex, Cursor (IDE + CLI),
 and Antigravity into a local SQLite + FTS5 database and optionally syncs them
@@ -126,14 +143,559 @@ When configuring isess on behalf of a user:
      isess service install # restart the background service so fsnotify watches new dirs
 `
 
-func newSetupCmd() *cobra.Command {
+type setupDeps struct {
+	homeDir        string
+	getenv         func(string) string
+	goos           string
+	installService func(binPath, configPath, logDir string) (string, error)
+	serviceStatus  func() (string, error)
+	skipTTYCheck   bool
+}
+
+func defaultSetupDeps() setupDeps {
+	home, _ := os.UserHomeDir()
+	return setupDeps{
+		homeDir:        home,
+		getenv:         os.Getenv,
+		goos:           runtime.GOOS,
+		installService: daemon.InstallService,
+		serviceStatus:  daemon.ServiceStatus,
+	}
+}
+
+func newSetupCmd(flags *appFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "setup",
-		Short: "Print full setup, multi-account, and config.toml guide (for humans and agents)",
+		Short: "Interactive setup wizard (use --help for the full setup & config.toml guide)",
 		Long:  setupGuideText,
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := fmt.Fprint(ensureStdout(cmd), setupGuideText)
-			return err
+			return runSetupWizard(cmd.Context(), cmd, flags, defaultSetupDeps())
 		},
 	}
+}
+
+func runSetupWizard(ctx context.Context, cmd *cobra.Command, flags *appFlags, deps setupDeps) error {
+	if !deps.skipTTYCheck && !isInteractiveInput(cmd) {
+		return fmt.Errorf("isess setup requires an interactive terminal (run `isess setup --help` or `isess help setup` for the full setup guide)")
+	}
+	err := runSetupWizardInner(ctx, cmd, flags, deps)
+	if errors.Is(err, io.EOF) {
+		fmt.Fprintln(ensureStdout(cmd), "\nSetup canceled.")
+		return nil
+	}
+	return err
+}
+
+func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlags, deps setupDeps) error {
+
+	out := ensureStdout(cmd)
+	in := cmd.InOrStdin()
+	if in == nil {
+		in = os.Stdin
+	}
+	reader := bufio.NewReader(in)
+
+	cfgPath := flags.configPath
+	if cfgPath == "" {
+		cfgPath = config.DefaultConfigPath()
+	}
+
+	cfg, err := flags.loadConfig()
+	if err != nil {
+		return err
+	}
+	_, configExisted := os.Stat(cfgPath)
+
+	fmt.Fprintln(out, "isess Interactive Setup")
+	fmt.Fprintln(out, strings.Repeat("─", 40))
+	if configExisted == nil {
+		fmt.Fprintf(out, "Updating existing config: %s\n\n", cfgPath)
+	} else {
+		fmt.Fprintf(out, "Creating config: %s\n\n", cfgPath)
+	}
+
+	// Step 1: Machine name
+	machineName, err := promptLine(out, reader, "Machine name", cfg.MachineName)
+	if err != nil {
+		return err
+	}
+	if machineName != "" {
+		cfg.MachineName = machineName
+	}
+
+	// Step 2: Cross-machine sync folder
+	currentSync := ""
+	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
+		currentSync = cfg.Sync.FolderPath
+	}
+	syncPrompt := "Sync folder path (iCloud/Syncthing/Dropbox; Enter to skip, \"none\" to disable)"
+	syncVal, err := promptLine(out, reader, syncPrompt, currentSync)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(syncVal)) {
+	case "", "skip":
+		// Keep existing value (or disabled if none).
+	case "none", "-", "disable", "off":
+		cfg.Sync.Backend = ""
+		cfg.Sync.FolderPath = ""
+	default:
+		cfg.Sync.Backend = "folder"
+		cfg.Sync.FolderPath = syncVal
+	}
+	syncConfigured := cfg.Sync.Backend != "" && cfg.Sync.FolderPath != ""
+
+	// Step 3: Multiple accounts / custom agent sources
+	candidates := detectCandidateAccountDirs(deps.homeDir, deps.getenv)
+	multiAgents := agentsWithMultipleCandidates(candidates)
+
+	fmt.Fprintln(out)
+	if len(cfg.Index.Sources) > 0 {
+		fmt.Fprintln(out, "Currently configured [[index.sources]]:")
+		for _, s := range cfg.Index.Sources {
+			syncLabel := ""
+			if !s.SyncEnabled() {
+				syncLabel = " [local-only]"
+			}
+			label := s.Agent
+			if s.Name != "" {
+				label += "/" + s.Name
+			}
+			fmt.Fprintf(out, "  - %-18s %s%s\n", label, shortenHome(s.Path, deps.homeDir), syncLabel)
+		}
+	}
+
+	defaultConfigureAccounts := len(multiAgents) > 0
+	accountPrompt := "Configure multiple accounts / custom agent directories?"
+	if len(multiAgents) > 0 {
+		var parts []string
+		for _, ag := range multiAgents {
+			short := make([]string, len(candidates[ag]))
+			for i, p := range candidates[ag] {
+				short[i] = shortenHome(p, deps.homeDir)
+			}
+			parts = append(parts, fmt.Sprintf("%s: %s", ag, strings.Join(short, ", ")))
+		}
+		fmt.Fprintf(out, "Detected multiple directories (%s).\n", strings.Join(parts, "; "))
+		accountPrompt = "Configure named accounts for these directories?"
+	}
+
+	configureAccounts, err := promptYesNo(out, reader, accountPrompt, defaultConfigureAccounts)
+	if err != nil {
+		return err
+	}
+	if configureAccounts {
+		var newSources []config.SourceConfig
+
+		// Walk through detected multi-dir agents first for fast confirmation.
+		for _, ag := range multiAgents {
+			dirs := candidates[ag]
+			fmt.Fprintf(out, "\nConfiguring %s accounts:\n", ag)
+			for _, dir := range dirs {
+				displayDir := shortenHome(dir, deps.homeDir)
+				include, err := promptYesNo(out, reader, fmt.Sprintf("  Include %s?", displayDir), true)
+				if err != nil {
+					return err
+				}
+				if !include {
+					continue
+				}
+				suggestedName := suggestAccountName(ag, dir, dirs)
+				name, err := promptLine(out, reader, fmt.Sprintf("  Account name for %s", displayDir), suggestedName)
+				if err != nil {
+					return err
+				}
+				sc := config.SourceConfig{
+					Agent: ag,
+					Name:  name,
+					Path:  dir,
+				}
+				if syncConfigured {
+					syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, displayDir)), true)
+					if err != nil {
+						return err
+					}
+					if !syncIt {
+						f := false
+						sc.Sync = &f
+					}
+				}
+				newSources = append(newSources, sc)
+			}
+		}
+
+		// Allow adding additional agent directories manually.
+		for {
+			addPrompt := "Add another agent source directory?"
+			if len(newSources) == 0 {
+				addPrompt = "Add an agent source directory?"
+			}
+			addMore, err := promptYesNo(out, reader, addPrompt, len(newSources) == 0)
+			if err != nil {
+				return err
+			}
+			if !addMore {
+				break
+			}
+			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", "claude")
+			if err != nil {
+				return err
+			}
+			slug, ok := config.ParseAgentSlug(agRaw)
+			if !ok {
+				fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
+				continue
+			}
+			rawPath, err := promptLine(out, reader, "  Directory path (e.g. ~/.claude.personal)", "")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(rawPath) == "" {
+				fmt.Fprintln(out, "  Skipped (empty path).")
+				continue
+			}
+			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(shortAgent(string(slug)), rawPath, nil))
+			if err != nil {
+				return err
+			}
+			sc := config.SourceConfig{
+				Agent: shortAgent(string(slug)),
+				Name:  name,
+				Path:  rawPath,
+			}
+			if syncConfigured {
+				syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, rawPath)), true)
+				if err != nil {
+					return err
+				}
+				if !syncIt {
+					f := false
+					sc.Sync = &f
+				}
+			}
+			newSources = append(newSources, sc)
+		}
+
+		if len(newSources) > 0 {
+			cfg.Index.Sources = newSources
+		}
+	}
+
+	// Step 4: Save config.toml
+	if err := config.Save(cfgPath, cfg); err != nil {
+		return fmt.Errorf("saving config: %w", err)
+	}
+	// Reload normalized config so ~ paths in newly added sources are expanded.
+	cfg, err = config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if flags.dbPath != "" {
+		cfg.DBPath = flags.dbPath
+	}
+
+	fmt.Fprintf(out, "\nSaved config to %s\n", cfgPath)
+	fmt.Fprintf(out, "  machine: %s (%s)\n", cfg.MachineName, cfg.MachineID)
+	if cfg.Sync.Backend != "" {
+		fmt.Fprintf(out, "  sync:    %s (%s)\n", cfg.Sync.Backend, cfg.Sync.FolderPath)
+	} else {
+		fmt.Fprintln(out, "  sync:    disabled")
+	}
+	if len(cfg.Index.Sources) > 0 {
+		fmt.Fprintf(out, "  sources: %d configured\n", len(cfg.Index.Sources))
+	}
+
+	// Step 5: Install Agent Skill (SKILL.md)
+	fmt.Fprintln(out)
+	installSkill, err := promptYesNo(out, reader, "Install/update the isess agent skill (SKILL.md)?", true)
+	if err != nil {
+		return err
+	}
+	if installSkill {
+		mgr := &skill.Manager{
+			HomeDir: deps.homeDir,
+			Getenv:  deps.getenv,
+			GOOS:    deps.goos,
+			Content: skills.SkillMD,
+			Sources: cfg.Index.Sources,
+		}
+		targets := mgr.Targets()
+		statuses := mgr.Status()
+		var defaultIdx []int
+		for i, st := range statuses {
+			if st.Detected {
+				defaultIdx = append(defaultIdx, i)
+			}
+		}
+		picked, canceled, err := promptSkillSelectionReader(
+			out, reader, mgr, targets, statuses, defaultIdx,
+			"Select agents/accounts to install the `isess` skill for:",
+			"detected",
+		)
+		if err != nil {
+			return err
+		}
+		if !canceled && len(picked) > 0 {
+			results, err := mgr.Install(picked)
+			if err != nil {
+				return err
+			}
+			if err := printSkillActionResults(out, results); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Step 6: Initial index (and sync if configured)
+	fmt.Fprintln(out)
+	doIndex, err := promptYesNo(out, reader, "Index local sessions now?", true)
+	if err != nil {
+		return err
+	}
+	if doIndex {
+		lk, err := acquireWriteLock(cfg)
+		if err != nil {
+			return err
+		}
+		st, err := flags.openStore(cfg)
+		if err != nil {
+			lk.Release()
+			return err
+		}
+		rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
+		if err != nil {
+			st.Close()
+			lk.Release()
+			return err
+		}
+		fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
+			rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
+
+		if cfg.Sync.Backend != "" && cfg.Sync.FolderPath != "" {
+			doSync, serr := promptYesNo(out, reader, "Run initial sync now?", true)
+			if serr != nil {
+				st.Close()
+				lk.Release()
+				return serr
+			}
+			if doSync {
+				eng, eerr := newSyncEngine(cfg, st)
+				if eerr != nil {
+					fmt.Fprintf(out, "  sync skipped: %v\n", eerr)
+				} else if srep, sserr := eng.Sync(ctx); sserr != nil {
+					fmt.Fprintf(out, "  sync error: %v\n", sserr)
+				} else {
+					fmt.Fprintf(out, "Synced: pulled=%d pushed=%d (%dms)\n",
+						srep.Pull.SessionsUpdated, srep.Push.SessionsPushed, srep.DurationMs)
+				}
+			}
+		}
+		st.Close()
+		lk.Release()
+	}
+
+	// Step 7: Background service
+	fmt.Fprintln(out)
+	svcLabel := "Install and start the background auto-indexer service (launchd/systemd)?"
+	if deps.serviceStatus != nil {
+		if st, err := deps.serviceStatus(); err == nil && strings.Contains(strings.ToLower(st), "running") {
+			svcLabel = "Restart the background auto-indexer service so it watches updated sources?"
+		}
+	}
+	doService, err := promptYesNo(out, reader, svcLabel, true)
+	if err != nil {
+		return err
+	}
+	if doService && deps.installService != nil {
+		svcPath, err := deps.installService("", flags.configPath, filepath.Dir(cfg.DBPath))
+		if err != nil {
+			fmt.Fprintf(out, "Warning: could not install background service: %v\n", err)
+			fmt.Fprintln(out, "You can retry later with `isess service install` or run `isess daemon` manually.")
+		} else {
+			fmt.Fprintf(out, "Installed and started service: %s\n", svcPath)
+		}
+	}
+
+	fmt.Fprintln(out, "\nSetup complete! Try `isess status`, `isess list`, or `isess search <query>`.")
+	return nil
+}
+
+func promptLine(out io.Writer, reader *bufio.Reader, label, defaultVal string) (string, error) {
+	if defaultVal != "" {
+		fmt.Fprintf(out, "%s [%s]: ", label, defaultVal)
+	} else {
+		fmt.Fprintf(out, "%s: ", label)
+	}
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if errors.Is(err, io.EOF) && line == "" {
+		return "", io.EOF
+	}
+	val := strings.TrimSpace(line)
+	if val == "" {
+		return defaultVal, nil
+	}
+	return val, nil
+}
+
+func promptYesNo(out io.Writer, reader *bufio.Reader, label string, defaultYes bool) (bool, error) {
+	hint := "[y/N]"
+	if defaultYes {
+		hint = "[Y/n]"
+	}
+	for {
+		fmt.Fprintf(out, "%s %s: ", label, hint)
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		if errors.Is(err, io.EOF) && line == "" {
+			return false, io.EOF
+		}
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans == "" {
+			return defaultYes, nil
+		}
+		switch ans {
+		case "y", "yes":
+			return true, nil
+		case "n", "no":
+			return false, nil
+		default:
+			if errors.Is(err, io.EOF) {
+				return false, io.EOF
+			}
+			fmt.Fprintln(out, "  Please enter y or n.")
+		}
+	}
+}
+
+func detectCandidateAccountDirs(home string, getenv func(string) string) map[string][]string {
+	out := map[string][]string{}
+	if home == "" {
+		return out
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return out
+	}
+
+	add := func(agent, p string) {
+		if p == "" {
+			return
+		}
+		c := filepath.Clean(p)
+		info, err := os.Stat(c)
+		if err != nil || !info.IsDir() {
+			return
+		}
+		for _, prev := range out[agent] {
+			if prev == c {
+				return
+			}
+		}
+		out[agent] = append(out[agent], c)
+	}
+
+	isBackupName := func(name string) bool {
+		lower := strings.ToLower(name)
+		for _, suf := range []string{".bak", ".old", ".backup", ".tmp", "-bak", "-old", "-backup"} {
+			if strings.HasSuffix(lower, suf) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if isBackupName(name) {
+			continue
+		}
+		full := filepath.Join(home, name)
+		switch {
+		case name == ".claude" || strings.HasPrefix(name, ".claude.") || strings.HasPrefix(name, ".claude-"):
+			add("claude", full)
+		case name == ".codex" || strings.HasPrefix(name, ".codex.") || strings.HasPrefix(name, ".codex-"):
+			add("codex", full)
+		case name == ".cursor":
+			add("cursor", full)
+		case strings.HasPrefix(name, ".cursor.") || strings.HasPrefix(name, ".cursor-"):
+			// Avoid unrelated dirs like ~/.cursor-server unless they look like a Cursor profile.
+			if dirExists(filepath.Join(full, "projects")) || dirExists(filepath.Join(full, "skills")) {
+				add("cursor", full)
+			}
+		}
+	}
+
+	if getenv != nil {
+		if env := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")); env != "" {
+			add("claude", env)
+		}
+		if env := strings.TrimSpace(getenv("CODEX_HOME")); env != "" {
+			add("codex", env)
+		}
+	}
+
+	for ag := range out {
+		sort.Strings(out[ag])
+	}
+	return out
+}
+
+func agentsWithMultipleCandidates(cands map[string][]string) []string {
+	var out []string
+	for _, ag := range []string{"claude", "codex", "cursor", "antigravity"} {
+		if len(cands[ag]) > 1 {
+			out = append(out, ag)
+		}
+	}
+	return out
+}
+
+func suggestAccountName(agent, dir string, siblings []string) string {
+	base := filepath.Base(filepath.Clean(dir))
+	for _, prefix := range []string{"." + agent + ".", "." + agent + "-", agent + ".", agent + "-"} {
+		if strings.HasPrefix(strings.ToLower(base), prefix) {
+			if suffix := strings.TrimSpace(base[len(prefix):]); suffix != "" {
+				return suffix
+			}
+		}
+	}
+	// If this is the default ~/.claude alongside ~/.claude.personal, suggest "work".
+	if strings.EqualFold(base, "."+agent) {
+		for _, sib := range siblings {
+			if strings.Contains(strings.ToLower(filepath.Base(sib)), "personal") {
+				return "work"
+			}
+		}
+		return "default"
+	}
+	return ""
+}
+
+func shortenHome(p, home string) string {
+	if home == "" {
+		return p
+	}
+	c := filepath.Clean(p)
+	h := filepath.Clean(home)
+	if c == h {
+		return "~"
+	}
+	if strings.HasPrefix(c, h+string(filepath.Separator)) {
+		return "~" + c[len(h):]
+	}
+	return p
+}
+
+func dirExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }

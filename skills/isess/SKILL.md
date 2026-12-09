@@ -68,4 +68,4 @@ description: >-
 
 ## Setup & Multi-Account Configuration
 
-- Run `isess setup` for the full `config.toml` reference and step-by-step setup checklist (including multiple subscriptions/accounts via `[[index.sources]]`, `sync = false`, skill installation, and restarting the background service).
+- Run `isess setup --help` (or `isess help setup`) for the full `config.toml` reference and step-by-step setup checklist (including multiple subscriptions/accounts via `[[index.sources]]`, `sync = false`, skill installation, and restarting the background service). Users can run `isess setup` directly in a terminal for an interactive walkthrough.
