@@ -16,6 +16,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/daemon"
 	"github.com/danhper/indexed-sessions/internal/indexer"
 	"github.com/danhper/indexed-sessions/internal/skill"
+	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 	"github.com/spf13/cobra"
 )
@@ -67,15 +68,22 @@ Add ` + "`[[index.sources]]`" + ` entries to ~/.config/indexed-sessions/config.t
   [[index.sources]]
   agent = "claude"
   name  = "work"
-  path  = "~/.claude"
+  paths = ["~/.claude"]
   sync  = false  # optional: index locally, never push to remote sync folder
 
   [[index.sources]]
   agent = "claude"
   name  = "personal"
-  path  = "~/.claude.personal"
+  paths = ["~/.claude.personal"]
+
+  # One account can list multiple paths (e.g. Antigravity IDE + CLI, or Cursor IDE + CLI):
+  [[index.sources]]
+  agent = "antigravity"
+  name  = "work"
+  paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 
 Important rules:
+- Each entry accepts ` + "`paths = [...]`" + ` (or single-path shorthand ` + "`path = \"...\"`" + `).
 - Replace-default behavior: When one or more ` + "`[[index.sources]]`" + ` entries exist
   for an agent, they REPLACE that agent's default path (including env vars like
   CLAUDE_CONFIG_DIR or CODEX_HOME). Include the primary directory (e.g. ~/.claude)
@@ -86,7 +94,8 @@ Important rules:
     codex        root dir (~/.codex, ~/.codex.personal) or .../sessions
     cursor       root dir (~/.cursor, ~/.cursor.personal), .../projects,
                  Cursor user-data dir, or a state.vscdb file path
-    antigravity  app-data root containing brain/ (e.g. ~/.gemini/antigravity)
+    antigravity  app-data roots containing brain/ (e.g. ~/.gemini/antigravity,
+                 ~/.gemini/antigravity-cli)
 - sync = false prevents future pushes for that source. It does not delete
   sessions that were already pushed before sync = false was enabled.
 - Multi-machine consistency: Use the same ` + "`name`" + ` values across computers so
@@ -108,13 +117,13 @@ Important rules:
   [[index.sources]]
   agent = "claude"
   name  = "work"
-  path  = "~/.claude"
+  paths = ["~/.claude"]
   sync  = false
 
   [[index.sources]]
   agent = "claude"
   name  = "personal"
-  path  = "~/.claude.personal"
+  paths = ["~/.claude.personal"]
 
   [sync]
   backend           = "folder"  # "" (disabled) or "folder"
@@ -262,7 +271,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			if s.Name != "" {
 				label += "/" + s.Name
 			}
-			fmt.Fprintf(out, "  - %-18s %s%s\n", label, shortenHome(s.Path, deps.homeDir), syncLabel)
+			allPaths := s.AllPaths()
+			shortPaths := make([]string, len(allPaths))
+			for i, p := range allPaths {
+				shortPaths[i] = shortenHome(p, deps.homeDir)
+			}
+			fmt.Fprintf(out, "  - %-18s %s%s\n", label, strings.Join(shortPaths, ", "), syncLabel)
 		}
 	}
 
@@ -309,7 +323,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				sc := config.SourceConfig{
 					Agent: ag,
 					Name:  name,
-					Path:  dir,
+					Paths: []string{dir},
 				}
 				if syncConfigured {
 					syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, displayDir)), true)
@@ -326,6 +340,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		}
 
 		// Allow adding additional agent directories manually.
+		defaultAgent := "claude"
 		for {
 			addPrompt := "Add another agent source directory?"
 			if len(newSources) == 0 {
@@ -338,7 +353,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			if !addMore {
 				break
 			}
-			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", "claude")
+			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", defaultAgent)
 			if err != nil {
 				return err
 			}
@@ -347,25 +362,29 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
 				continue
 			}
-			rawPath, err := promptLine(out, reader, "  Directory path (e.g. ~/.claude.personal)", "")
+			agKey := setupAgentKey(slug)
+			defaultAgent = agKey
+			defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
+			rawPaths, err := promptLine(out, reader, fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath)
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(rawPath) == "" {
+			parsedPaths := splitCommaPaths(rawPaths)
+			if len(parsedPaths) == 0 {
 				fmt.Fprintln(out, "  Skipped (empty path).")
 				continue
 			}
-			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(shortAgent(string(slug)), rawPath, nil))
+			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(agKey, parsedPaths[0], nil))
 			if err != nil {
 				return err
 			}
 			sc := config.SourceConfig{
-				Agent: shortAgent(string(slug)),
+				Agent: agKey,
 				Name:  name,
-				Path:  rawPath,
+				Paths: parsedPaths,
 			}
 			if syncConfigured {
-				syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, rawPath)), true)
+				syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
 				if err != nil {
 					return err
 				}
@@ -634,6 +653,9 @@ func detectCandidateAccountDirs(home string, getenv func(string) string) map[str
 		}
 	}
 
+	add("antigravity", filepath.Join(home, ".gemini", "antigravity"))
+	add("antigravity", filepath.Join(home, ".gemini", "antigravity-cli"))
+
 	if getenv != nil {
 		if env := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")); env != "" {
 			add("claude", env)
@@ -651,7 +673,9 @@ func detectCandidateAccountDirs(home string, getenv func(string) string) map[str
 
 func agentsWithMultipleCandidates(cands map[string][]string) []string {
 	var out []string
-	for _, ag := range []string{"claude", "codex", "cursor", "antigravity"} {
+	// Antigravity IDE (~/.gemini/antigravity) and CLI (~/.gemini/antigravity-cli)
+	// typically represent the same account across apps, not separate accounts.
+	for _, ag := range []string{"claude", "codex", "cursor"} {
 		if len(cands[ag]) > 1 {
 			out = append(out, ag)
 		}
@@ -698,4 +722,106 @@ func shortenHome(p, home string) string {
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+func setupAgentKey(slug vendors.Slug) string {
+	switch slug {
+	case vendors.ClaudeCode:
+		return "claude"
+	case vendors.Codex:
+		return "codex"
+	case vendors.Cursor:
+		return "cursor"
+	case vendors.Antigravity:
+		return "antigravity"
+	default:
+		return string(slug)
+	}
+}
+
+func defaultPathAndExample(slug vendors.Slug, detected []string, existing []config.SourceConfig, home string) (defaultPath, example string) {
+	var canonicalDefaults []string
+	switch slug {
+	case vendors.ClaudeCode:
+		canonicalDefaults = []string{"~/.claude"}
+		example = "~/.claude.personal"
+	case vendors.Codex:
+		canonicalDefaults = []string{"~/.codex"}
+		example = "~/.codex.personal"
+	case vendors.Cursor:
+		canonicalDefaults = []string{"~/.cursor"}
+		example = "~/.cursor.personal"
+	case vendors.Antigravity:
+		canonicalDefaults = []string{"~/.gemini/antigravity", "~/.gemini/antigravity-cli"}
+		example = "~/.gemini/antigravity, ~/.gemini/antigravity-cli"
+	}
+
+	used := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		if exSlug, ok := config.ParseAgentSlug(s.Agent); ok && exSlug == slug {
+			for _, p := range s.AllPaths() {
+				used[filepath.Clean(expandHomeWith(p, home))] = true
+			}
+		}
+	}
+
+	// Antigravity often has both IDE and CLI directories for the same account;
+	// suggest all unadded detected (or canonical) roots together as a comma list.
+	if slug == vendors.Antigravity {
+		var unadded []string
+		for _, c := range detected {
+			clean := filepath.Clean(expandHomeWith(c, home))
+			if !used[clean] {
+				unadded = append(unadded, shortenHome(clean, home))
+			}
+		}
+		if len(unadded) > 0 {
+			return strings.Join(unadded, ", "), example
+		}
+		for _, def := range canonicalDefaults {
+			clean := filepath.Clean(expandHomeWith(def, home))
+			if !used[clean] {
+				unadded = append(unadded, def)
+			}
+		}
+		return strings.Join(unadded, ", "), example
+	}
+
+	for _, c := range detected {
+		clean := filepath.Clean(expandHomeWith(c, home))
+		if !used[clean] {
+			return shortenHome(clean, home), example
+		}
+	}
+	for _, def := range canonicalDefaults {
+		clean := filepath.Clean(expandHomeWith(def, home))
+		if !used[clean] {
+			return def, example
+		}
+	}
+	return "", example
+}
+
+func splitCommaPaths(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func expandHomeWith(p, home string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || p[0] != '~' || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
 }

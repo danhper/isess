@@ -56,15 +56,18 @@ var AllSources = []vendors.Slug{
 
 // DiscoverOptions controls machine-wide session discovery across agents.
 type DiscoverOptions struct {
-	Sources           []vendors.Slug // empty means AllSources
-	Since             time.Time      // zero means all history
-	ClaudeProjectsDir string         // override ~/.claude/projects
-	CodexHomeDir      string         // override ~/.codex
-	CursorStorePaths  []string       // override Cursor state.vscdb paths
-	CursorProjectsDir string         // override ~/.cursor/projects
-	AntigravityRoots  []string       // override Antigravity app-data roots
-	IncludeAgentRuns  bool           // include temporary baum-agent-run-* sessions
-	NoDefaults        bool           // when true, empty dir fields do not fall back to env/OS defaults
+	Sources            []vendors.Slug // empty means AllSources
+	Since              time.Time      // zero means all history
+	ClaudeProjectsDir  string         // override ~/.claude/projects (single)
+	ClaudeProjectsDirs []string       // override ~/.claude/projects (multiple)
+	CodexHomeDir       string         // override ~/.codex (single)
+	CodexHomeDirs      []string       // override ~/.codex (multiple)
+	CursorStorePaths   []string       // override Cursor state.vscdb paths
+	CursorProjectsDir  string         // override ~/.cursor/projects (single)
+	CursorProjectsDirs []string       // override ~/.cursor/projects (multiple)
+	AntigravityRoots   []string       // override Antigravity app-data roots
+	IncludeAgentRuns   bool           // include temporary baum-agent-run-* sessions
+	NoDefaults         bool           // when true, empty dir fields do not fall back to env/OS defaults
 }
 
 func (o DiscoverOptions) wants(s vendors.Slug) bool {
@@ -78,9 +81,10 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	var report model.ScanReport
 
 	if opts.wants(vendors.ClaudeCode) {
-		cs, rep, err := discoverClaude(opts.ClaudeProjectsDir, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		claudeDirs := combineDirs(opts.ClaudeProjectsDir, opts.ClaudeProjectsDirs)
+		cs, rep, err := discoverClaude(claudeDirs, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
-			report.Add(opts.ClaudeProjectsDir, fmt.Sprintf("claude discovery: %v", err))
+			report.Add("claude", fmt.Sprintf("claude discovery: %v", err))
 		} else {
 			out = append(out, cs...)
 			report.Merge(rep)
@@ -88,9 +92,10 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Codex) {
-		cs, rep, err := discoverCodex(opts.CodexHomeDir, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		codexDirs := combineDirs(opts.CodexHomeDir, opts.CodexHomeDirs)
+		cs, rep, err := discoverCodex(codexDirs, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
-			report.Add(opts.CodexHomeDir, fmt.Sprintf("codex discovery: %v", err))
+			report.Add("codex", fmt.Sprintf("codex discovery: %v", err))
 		} else {
 			out = append(out, cs...)
 			report.Merge(rep)
@@ -98,7 +103,8 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Cursor) {
-		cs, rep, err := discoverCursor(opts.CursorStorePaths, opts.CursorProjectsDir, opts.Since, opts.NoDefaults)
+		cursorProjDirs := combineDirs(opts.CursorProjectsDir, opts.CursorProjectsDirs)
+		cs, rep, err := discoverCursor(opts.CursorStorePaths, cursorProjDirs, opts.Since, opts.NoDefaults)
 		if err != nil {
 			report.Add("cursor", fmt.Sprintf("cursor discovery: %v", err))
 		} else {
@@ -228,148 +234,189 @@ func Map(s model.Session) (*session.Graph, []string, error) {
 	}
 }
 
-func discoverClaude(projectsDir string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
+func combineDirs(single string, many []string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		c := filepath.Clean(p)
+		if seen[c] {
+			return
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	add(single)
+	for _, p := range many {
+		add(p)
+	}
+	return out
+}
+
+func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
-	if projectsDir == "" && !noDefaults {
+	if len(projectsDirs) == 0 && !noDefaults {
 		if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
-			projectsDir = filepath.Join(env, "projects")
+			projectsDirs = []string{filepath.Join(env, "projects")}
 		} else if home, err := os.UserHomeDir(); err == nil {
-			projectsDir = filepath.Join(home, ".claude", "projects")
+			projectsDirs = []string{filepath.Join(home, ".claude", "projects")}
 		}
-	}
-	if projectsDir == "" {
-		return nil, rep, nil
-	}
-	info, err := os.Stat(projectsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, rep, nil
-		}
-		return nil, rep, err
-	}
-	if !info.IsDir() {
-		return nil, rep, nil
-	}
-	entries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return nil, rep, err
 	}
 	var out []model.Session
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	seenIDs := map[string]bool{}
+	for _, projectsDir := range projectsDirs {
+		if projectsDir == "" {
 			continue
 		}
-		if !includeAgentRuns && strings.Contains(entry.Name(), model.AgentRunDirPrefix) {
-			continue
-		}
-		dirPath := filepath.Join(projectsDir, entry.Name())
-		files, err := os.ReadDir(dirPath)
+		info, err := os.Stat(projectsDir)
 		if err != nil {
-			rep.Add(dirPath, err.Error())
-			continue
-		}
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			mainPath := filepath.Join(dirPath, f.Name())
-			finfo, err := f.Info()
+			rep.Add(projectsDir, err.Error())
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+		entries, err := os.ReadDir(projectsDir)
+		if err != nil {
+			rep.Add(projectsDir, err.Error())
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if !includeAgentRuns && strings.Contains(entry.Name(), model.AgentRunDirPrefix) {
+				continue
+			}
+			dirPath := filepath.Join(projectsDir, entry.Name())
+			files, err := os.ReadDir(dirPath)
+			if err != nil {
+				rep.Add(dirPath, err.Error())
+				continue
+			}
+			for _, f := range files {
+				if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+					continue
+				}
+				sid := strings.TrimSuffix(f.Name(), ".jsonl")
+				if seenIDs[sid] {
+					continue
+				}
+				mainPath := filepath.Join(dirPath, f.Name())
+				finfo, err := f.Info()
+				if err != nil {
+					continue
+				}
+				mod := finfo.ModTime().UTC()
+				if !since.IsZero() && mod.Before(since) {
+					continue
+				}
+				sessionFiles := claudecode.SessionFiles(mainPath)
+				for _, sf := range sessionFiles {
+					if sf.Path != "" {
+						if sinfo, err := os.Stat(sf.Path); err == nil && sinfo.ModTime().UTC().After(mod) {
+							mod = sinfo.ModTime().UTC()
+						}
+					}
+				}
+				seenIDs[sid] = true
+				out = append(out, model.Session{
+					Source:     vendors.ClaudeCode,
+					Path:       mainPath,
+					SessionID:  sid,
+					ModifiedAt: mod,
+					Files:      sessionFiles,
+				})
+			}
+		}
+	}
+	return out, rep, nil
+}
+
+func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
+	var rep model.ScanReport
+	if len(codexHomes) == 0 && !noDefaults {
+		if env := os.Getenv("CODEX_HOME"); env != "" {
+			codexHomes = []string{env}
+		} else if home, err := os.UserHomeDir(); err == nil {
+			codexHomes = []string{filepath.Join(home, ".codex")}
+		}
+	}
+	var out []model.Session
+	seenIDs := map[string]bool{}
+	for _, codexHome := range codexHomes {
+		if codexHome == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(codexHome, "sessions")); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			rep.Add(codexHome, err.Error())
+			continue
+		}
+		entries, scanRep, err := collectcodex.ScanStoreBestEffort(codexHome)
+		for _, p := range scanRep.SkippedPaths {
+			rep.Add(p, "codex rollout skipped")
+		}
+		if err != nil {
+			rep.Add(codexHome, err.Error())
+			continue
+		}
+		tree := collectcodex.NewTree(entries)
+		for _, entry := range entries {
+			if entry.Meta == nil || entry.Class != codextranscript.ThreadRoot {
+				continue
+			}
+			if seenIDs[entry.Meta.ID] {
+				continue
+			}
+			if !includeAgentRuns && model.IsAgentRun(entry.Meta.CWD) {
+				continue
+			}
+			info, err := os.Stat(entry.Path)
 			if err != nil {
 				continue
 			}
-			mod := finfo.ModTime().UTC()
+			mod := info.ModTime().UTC()
 			if !since.IsZero() && mod.Before(since) {
 				continue
 			}
-			sessionFiles := claudecode.SessionFiles(mainPath)
-			for _, sf := range sessionFiles {
+			files, err := tree.Find(entry)
+			var warnings []string
+			if err != nil {
+				files = collectcodex.RootFile(entry.Path)
+				warnings = append(warnings, fmt.Sprintf("finding child rollouts: %v", err))
+			}
+			for _, sf := range files {
 				if sf.Path != "" {
 					if sinfo, err := os.Stat(sf.Path); err == nil && sinfo.ModTime().UTC().After(mod) {
 						mod = sinfo.ModTime().UTC()
 					}
 				}
 			}
+			seenIDs[entry.Meta.ID] = true
 			out = append(out, model.Session{
-				Source:     vendors.ClaudeCode,
-				Path:       mainPath,
-				SessionID:  strings.TrimSuffix(f.Name(), ".jsonl"),
+				Source:     vendors.Codex,
+				Path:       entry.Path,
+				SessionID:  entry.Meta.ID,
+				WorkingDir: entry.Meta.CWD,
 				ModifiedAt: mod,
-				Files:      sessionFiles,
+				Files:      files,
+				Warnings:   warnings,
 			})
 		}
 	}
 	return out, rep, nil
 }
 
-func discoverCodex(codexHome string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
-	var rep model.ScanReport
-	if codexHome == "" && !noDefaults {
-		if env := os.Getenv("CODEX_HOME"); env != "" {
-			codexHome = env
-		} else if home, err := os.UserHomeDir(); err == nil {
-			codexHome = filepath.Join(home, ".codex")
-		}
-	}
-	if codexHome == "" {
-		return nil, rep, nil
-	}
-	if _, err := os.Stat(filepath.Join(codexHome, "sessions")); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, rep, nil
-		}
-		return nil, rep, err
-	}
-	entries, scanRep, err := collectcodex.ScanStoreBestEffort(codexHome)
-	for _, p := range scanRep.SkippedPaths {
-		rep.Add(p, "codex rollout skipped")
-	}
-	if err != nil {
-		return nil, rep, err
-	}
-	tree := collectcodex.NewTree(entries)
-	var out []model.Session
-	for _, entry := range entries {
-		if entry.Meta == nil || entry.Class != codextranscript.ThreadRoot {
-			continue
-		}
-		if !includeAgentRuns && model.IsAgentRun(entry.Meta.CWD) {
-			continue
-		}
-		info, err := os.Stat(entry.Path)
-		if err != nil {
-			continue
-		}
-		mod := info.ModTime().UTC()
-		if !since.IsZero() && mod.Before(since) {
-			continue
-		}
-		files, err := tree.Find(entry)
-		var warnings []string
-		if err != nil {
-			files = collectcodex.RootFile(entry.Path)
-			warnings = append(warnings, fmt.Sprintf("finding child rollouts: %v", err))
-		}
-		for _, sf := range files {
-			if sf.Path != "" {
-				if sinfo, err := os.Stat(sf.Path); err == nil && sinfo.ModTime().UTC().After(mod) {
-					mod = sinfo.ModTime().UTC()
-				}
-			}
-		}
-		out = append(out, model.Session{
-			Source:     vendors.Codex,
-			Path:       entry.Path,
-			SessionID:  entry.Meta.ID,
-			WorkingDir: entry.Meta.CWD,
-			ModifiedAt: mod,
-			Files:      files,
-			Warnings:   warnings,
-		})
-	}
-	return out, rep, nil
-}
-
-func discoverCursor(storePaths []string, projectsDir string, since time.Time, noDefaults bool) ([]model.Session, model.ScanReport, error) {
+func discoverCursor(storePaths []string, projectsDirs []string, since time.Time, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
 	var out []model.Session
 	seenIDs := map[string]bool{}
@@ -440,29 +487,32 @@ func discoverCursor(storePaths []string, projectsDir string, since time.Time, no
 	}
 
 	// 2. Cursor Agent CLI JSONL transcripts (~/.cursor/projects/*/agent-transcripts)
-	if projectsDir != "" || !noDefaults {
+	if len(projectsDirs) == 0 && !noDefaults {
+		projectsDirs = []string{""}
+	}
+	for _, projectsDir := range projectsDirs {
 		cliFiles, err := cursorcli.Discover(projectsDir, since)
 		if err != nil {
 			rep.Add(projectsDir, err.Error())
-		} else {
-			for _, cf := range cliFiles {
-				if seenIDs[cf.SessionID] {
-					continue
-				}
-				seenIDs[cf.SessionID] = true
-				out = append(out, model.Session{
-					Source:     vendors.Cursor,
-					Path:       cf.Path,
-					SessionID:  cf.SessionID,
-					WorkingDir: cf.WorkingDir,
-					ModifiedAt: cf.ModifiedAt,
-					Files: []model.SessionFile{{
-						Path: cf.Path,
-						Name: filepath.Base(cf.Path),
-						Kind: KindCursorCLITranscript,
-					}},
-				})
+			continue
+		}
+		for _, cf := range cliFiles {
+			if seenIDs[cf.SessionID] {
+				continue
 			}
+			seenIDs[cf.SessionID] = true
+			out = append(out, model.Session{
+				Source:     vendors.Cursor,
+				Path:       cf.Path,
+				SessionID:  cf.SessionID,
+				WorkingDir: cf.WorkingDir,
+				ModifiedAt: cf.ModifiedAt,
+				Files: []model.SessionFile{{
+					Path: cf.Path,
+					Name: filepath.Base(cf.Path),
+					Kind: KindCursorCLITranscript,
+				}},
+			})
 		}
 	}
 

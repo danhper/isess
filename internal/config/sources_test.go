@@ -50,17 +50,17 @@ func TestResolveSourcesReplacesDefaultPerAgent(t *testing.T) {
 	if sources[0].Agent != vendors.ClaudeCode || sources[0].Account != "work" || sources[0].SyncEnabled {
 		t.Fatalf("unexpected source[0]: %+v", sources[0])
 	}
-	if want := filepath.Join(workDir, "projects"); sources[0].ClaudeProjectsDir != want {
-		t.Fatalf("source[0].ClaudeProjectsDir=%q want %q", sources[0].ClaudeProjectsDir, want)
+	if want := filepath.Join(workDir, "projects"); len(sources[0].ClaudeProjectsDirs) != 1 || sources[0].ClaudeProjectsDirs[0] != want {
+		t.Fatalf("source[0].ClaudeProjectsDirs=%v want [%q]", sources[0].ClaudeProjectsDirs, want)
 	}
 	if sources[1].Agent != vendors.ClaudeCode || sources[1].Account != "personal" || !sources[1].SyncEnabled {
 		t.Fatalf("unexpected source[1]: %+v", sources[1])
 	}
-	if want := filepath.Join(personalDir, "projects"); sources[1].ClaudeProjectsDir != want {
-		t.Fatalf("source[1].ClaudeProjectsDir=%q want %q", sources[1].ClaudeProjectsDir, want)
+	if want := filepath.Join(personalDir, "projects"); len(sources[1].ClaudeProjectsDirs) != 1 || sources[1].ClaudeProjectsDirs[0] != want {
+		t.Fatalf("source[1].ClaudeProjectsDirs=%v want [%q]", sources[1].ClaudeProjectsDirs, want)
 	}
 	// Other agents retain their defaults.
-	if sources[2].Agent != vendors.Codex || sources[2].Account != "" || sources[2].CodexHomeDir != filepath.Join(home, ".codex") {
+	if sources[2].Agent != vendors.Codex || sources[2].Account != "" || len(sources[2].CodexHomeDirs) != 1 || sources[2].CodexHomeDirs[0] != filepath.Join(home, ".codex") {
 		t.Fatalf("unexpected codex default source: %+v", sources[2])
 	}
 	if sources[3].Agent != vendors.Cursor || sources[3].Account != "" {
@@ -81,13 +81,18 @@ machine_name = "laptop"
 [[index.sources]]
 agent = "claude"
 name = "work"
-path = "~/.claude"
+paths = ["~/.claude"]
 sync = false
 
 [[index.sources]]
 agent = "claude"
 name = "personal"
 path = "~/.claude.personal/projects"
+
+[[index.sources]]
+agent = "antigravity"
+name = "work"
+paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 `
 	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
@@ -96,8 +101,8 @@ path = "~/.claude.personal/projects"
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if len(cfg.Index.Sources) != 2 {
-		t.Fatalf("expected 2 sources, got %d", len(cfg.Index.Sources))
+	if len(cfg.Index.Sources) != 3 {
+		t.Fatalf("expected 3 sources, got %d", len(cfg.Index.Sources))
 	}
 	if cfg.Index.Sources[0].SyncEnabled() {
 		t.Fatalf("expected work source sync=false")
@@ -110,9 +115,15 @@ path = "~/.claude.personal/projects"
 	if err != nil {
 		t.Fatalf("ResolveSources: %v", err)
 	}
-	// Passing .../projects directly should keep ProjectsDir intact and derive RootDir as parent.
-	if filepath.Base(resolved[1].ClaudeProjectsDir) != "projects" || filepath.Base(resolved[1].RootDir) != ".claude.personal" {
+	// Passing .../projects directly (via legacy path shorthand) should keep ProjectsDir intact and derive RootDir as parent.
+	if len(resolved[1].ClaudeProjectsDirs) != 1 || filepath.Base(resolved[1].ClaudeProjectsDirs[0]) != "projects" ||
+		len(resolved[1].RootDirs) != 1 || filepath.Base(resolved[1].RootDirs[0]) != ".claude.personal" {
 		t.Fatalf("unexpected projects path normalization: %+v", resolved[1])
+	}
+	// Multi-path antigravity source combines both roots under one account.
+	agy := resolved[len(resolved)-1]
+	if agy.Agent != vendors.Antigravity || agy.Account != "work" || len(agy.AntigravityRoots) != 2 {
+		t.Fatalf("expected antigravity source with 2 roots, got %+v", agy)
 	}
 
 	// Invalid agent should fail validation.
