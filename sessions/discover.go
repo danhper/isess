@@ -64,6 +64,7 @@ type DiscoverOptions struct {
 	CursorProjectsDir string         // override ~/.cursor/projects
 	AntigravityRoots  []string       // override Antigravity app-data roots
 	IncludeAgentRuns  bool           // include temporary baum-agent-run-* sessions
+	NoDefaults        bool           // when true, empty dir fields do not fall back to env/OS defaults
 }
 
 func (o DiscoverOptions) wants(s vendors.Slug) bool {
@@ -77,7 +78,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	var report model.ScanReport
 
 	if opts.wants(vendors.ClaudeCode) {
-		cs, rep, err := discoverClaude(opts.ClaudeProjectsDir, opts.Since, opts.IncludeAgentRuns)
+		cs, rep, err := discoverClaude(opts.ClaudeProjectsDir, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
 			report.Add(opts.ClaudeProjectsDir, fmt.Sprintf("claude discovery: %v", err))
 		} else {
@@ -87,7 +88,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Codex) {
-		cs, rep, err := discoverCodex(opts.CodexHomeDir, opts.Since, opts.IncludeAgentRuns)
+		cs, rep, err := discoverCodex(opts.CodexHomeDir, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
 			report.Add(opts.CodexHomeDir, fmt.Sprintf("codex discovery: %v", err))
 		} else {
@@ -97,7 +98,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Cursor) {
-		cs, rep, err := discoverCursor(opts.CursorStorePaths, opts.CursorProjectsDir, opts.Since)
+		cs, rep, err := discoverCursor(opts.CursorStorePaths, opts.CursorProjectsDir, opts.Since, opts.NoDefaults)
 		if err != nil {
 			report.Add("cursor", fmt.Sprintf("cursor discovery: %v", err))
 		} else {
@@ -107,7 +108,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Antigravity) {
-		cs, rep, err := discoverAntigravity(opts.AntigravityRoots, opts.Since)
+		cs, rep, err := discoverAntigravity(opts.AntigravityRoots, opts.Since, opts.NoDefaults)
 		if err != nil {
 			report.Add("antigravity", fmt.Sprintf("antigravity discovery: %v", err))
 		} else {
@@ -227,9 +228,9 @@ func Map(s model.Session) (*session.Graph, []string, error) {
 	}
 }
 
-func discoverClaude(projectsDir string, since time.Time, includeAgentRuns bool) ([]model.Session, model.ScanReport, error) {
+func discoverClaude(projectsDir string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
-	if projectsDir == "" {
+	if projectsDir == "" && !noDefaults {
 		if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
 			projectsDir = filepath.Join(env, "projects")
 		} else if home, err := os.UserHomeDir(); err == nil {
@@ -300,9 +301,9 @@ func discoverClaude(projectsDir string, since time.Time, includeAgentRuns bool) 
 	return out, rep, nil
 }
 
-func discoverCodex(codexHome string, since time.Time, includeAgentRuns bool) ([]model.Session, model.ScanReport, error) {
+func discoverCodex(codexHome string, since time.Time, includeAgentRuns, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
-	if codexHome == "" {
+	if codexHome == "" && !noDefaults {
 		if env := os.Getenv("CODEX_HOME"); env != "" {
 			codexHome = env
 		} else if home, err := os.UserHomeDir(); err == nil {
@@ -368,13 +369,13 @@ func discoverCodex(codexHome string, since time.Time, includeAgentRuns bool) ([]
 	return out, rep, nil
 }
 
-func discoverCursor(storePaths []string, projectsDir string, since time.Time) ([]model.Session, model.ScanReport, error) {
+func discoverCursor(storePaths []string, projectsDir string, since time.Time, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
 	var out []model.Session
 	seenIDs := map[string]bool{}
 
 	// 1. Cursor IDE global/workspace state.vscdb stores
-	if len(storePaths) == 0 {
+	if len(storePaths) == 0 && !noDefaults {
 		if def := cursortranscript.DefaultStorePath(); def != "" {
 			if _, err := os.Stat(def); err == nil {
 				storePaths = []string{def}
@@ -439,35 +440,40 @@ func discoverCursor(storePaths []string, projectsDir string, since time.Time) ([
 	}
 
 	// 2. Cursor Agent CLI JSONL transcripts (~/.cursor/projects/*/agent-transcripts)
-	cliFiles, err := cursorcli.Discover(projectsDir, since)
-	if err != nil {
-		rep.Add(projectsDir, err.Error())
-	} else {
-		for _, cf := range cliFiles {
-			if seenIDs[cf.SessionID] {
-				continue
+	if projectsDir != "" || !noDefaults {
+		cliFiles, err := cursorcli.Discover(projectsDir, since)
+		if err != nil {
+			rep.Add(projectsDir, err.Error())
+		} else {
+			for _, cf := range cliFiles {
+				if seenIDs[cf.SessionID] {
+					continue
+				}
+				seenIDs[cf.SessionID] = true
+				out = append(out, model.Session{
+					Source:     vendors.Cursor,
+					Path:       cf.Path,
+					SessionID:  cf.SessionID,
+					WorkingDir: cf.WorkingDir,
+					ModifiedAt: cf.ModifiedAt,
+					Files: []model.SessionFile{{
+						Path: cf.Path,
+						Name: filepath.Base(cf.Path),
+						Kind: KindCursorCLITranscript,
+					}},
+				})
 			}
-			seenIDs[cf.SessionID] = true
-			out = append(out, model.Session{
-				Source:     vendors.Cursor,
-				Path:       cf.Path,
-				SessionID:  cf.SessionID,
-				WorkingDir: cf.WorkingDir,
-				ModifiedAt: cf.ModifiedAt,
-				Files: []model.SessionFile{{
-					Path: cf.Path,
-					Name: filepath.Base(cf.Path),
-					Kind: KindCursorCLITranscript,
-				}},
-			})
 		}
 	}
 
 	return out, rep, nil
 }
 
-func discoverAntigravity(roots []string, since time.Time) ([]model.Session, model.ScanReport, error) {
+func discoverAntigravity(roots []string, since time.Time, noDefaults bool) ([]model.Session, model.ScanReport, error) {
 	var rep model.ScanReport
+	if len(roots) == 0 && noDefaults {
+		return nil, rep, nil
+	}
 	found, err := agytranscript.Discover(roots, since)
 	if err != nil {
 		return nil, rep, err

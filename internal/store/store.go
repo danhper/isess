@@ -16,7 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 // Store wraps the local SQLite database.
 type Store struct {
@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 CREATE TABLE IF NOT EXISTS sessions (
 	id                TEXT PRIMARY KEY,
 	agent             TEXT NOT NULL,
+	account           TEXT NOT NULL DEFAULT '',
 	native_id         TEXT NOT NULL,
 	machine_id        TEXT NOT NULL,
 	machine_name      TEXT NOT NULL DEFAULT '',
@@ -100,7 +101,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	files_touched     TEXT NOT NULL DEFAULT '[]',
 	content_hash      TEXT NOT NULL,
 	source_path       TEXT NOT NULL DEFAULT '',
-	is_local          INTEGER NOT NULL DEFAULT 1
+	is_local          INTEGER NOT NULL DEFAULT 1,
+	sync_enabled      INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
@@ -161,11 +163,53 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("migrating schema: %w", err)
 	}
+	if err := s.migrateSessionColumns(); err != nil {
+		return fmt.Errorf("migrating sessions columns: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account, updated_at DESC);`); err != nil {
+		return fmt.Errorf("creating account index: %w", err)
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO schema_meta(key, value) VALUES('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		fmt.Sprintf("%d", schemaVersion),
 	)
 	return err
+}
+
+func (s *Store) migrateSessionColumns() error {
+	rows, err := s.db.Query(`PRAGMA table_info(sessions)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if !cols["account"] {
+		if _, err := s.db.Exec(`ALTER TABLE sessions ADD COLUMN account TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !cols["sync_enabled"] {
+		if _, err := s.db.Exec(`ALTER TABLE sessions ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpsertSession atomically inserts or updates a normalized SessionBundle and
@@ -188,16 +232,33 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 	var existingHash string
 	var existingUpdated int64
 	var existingMsgCount int
+	var existingSyncEnabled int
 	err = tx.QueryRowContext(ctx,
-		`SELECT content_hash, updated_at, message_count FROM sessions WHERE id = ?`,
+		`SELECT content_hash, updated_at, message_count, sync_enabled FROM sessions WHERE id = ?`,
 		sess.ID,
-	).Scan(&existingHash, &existingUpdated, &existingMsgCount)
+	).Scan(&existingHash, &existingUpdated, &existingMsgCount, &existingSyncEnabled)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
+	}
+	syncInt := 1
+	if sess.NoSync {
+		syncInt = 0
 	}
 	exists := err == nil
 	if exists {
 		if existingHash == sess.ContentHash {
+			if isLocal && existingSyncEnabled != syncInt {
+				if _, uerr := tx.ExecContext(ctx,
+					`UPDATE sessions SET sync_enabled = ?, source_path = ?, is_local = 1 WHERE id = ?`,
+					syncInt, sess.SourcePath, sess.ID,
+				); uerr != nil {
+					return false, uerr
+				}
+				if cerr := tx.Commit(); cerr != nil {
+					return false, cerr
+				}
+				return true, nil
+			}
 			return false, nil
 		}
 		if !isLocal && !isIncomingNewer(sess.UpdatedAt, sess.MessageCount, sess.ContentHash, existingUpdated, existingMsgCount, existingHash) {
@@ -218,13 +279,14 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO sessions (
-	id, agent, native_id, machine_id, machine_name, title, workspace_path,
+	id, agent, account, native_id, machine_id, machine_name, title, workspace_path,
 	repo_name, git_branch, model, started_at, updated_at, message_count,
 	input_tokens, output_tokens, cache_read_tokens, files_touched,
-	content_hash, source_path, is_local
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	content_hash, source_path, is_local, sync_enabled
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	agent = excluded.agent,
+	account = excluded.account,
 	native_id = excluded.native_id,
 	machine_id = excluded.machine_id,
 	machine_name = excluded.machine_name,
@@ -242,13 +304,14 @@ ON CONFLICT(id) DO UPDATE SET
 	files_touched = excluded.files_touched,
 	content_hash = excluded.content_hash,
 	source_path = CASE WHEN excluded.is_local = 1 THEN excluded.source_path ELSE sessions.source_path END,
-	is_local = CASE WHEN excluded.is_local = 1 THEN 1 ELSE sessions.is_local END
+	is_local = CASE WHEN excluded.is_local = 1 THEN 1 ELSE sessions.is_local END,
+	sync_enabled = CASE WHEN excluded.is_local = 1 THEN excluded.sync_enabled ELSE sessions.sync_enabled END
 `,
-		sess.ID, sess.Agent, sess.NativeID, sess.MachineID, sess.MachineName,
+		sess.ID, sess.Agent, sess.Account, sess.NativeID, sess.MachineID, sess.MachineName,
 		sess.Title, sess.WorkspacePath, sess.RepoName, sess.GitBranch, sess.Model,
 		sess.StartedAt, sess.UpdatedAt, len(b.Messages),
 		sess.InputTokens, sess.OutputTokens, sess.CacheReadTokens, filesJSON,
-		sess.ContentHash, sess.SourcePath, localInt,
+		sess.ContentHash, sess.SourcePath, localInt, syncInt,
 	)
 	if err != nil {
 		return false, fmt.Errorf("upserting session %s: %w", sess.ID, err)
@@ -365,6 +428,7 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string, deletedAt i
 // ListQuery filters sessions returned by ListSessions.
 type ListQuery struct {
 	Agent       string
+	Account     string
 	Repo        string
 	Workspace   string
 	Machine     string
@@ -377,7 +441,7 @@ type ListQuery struct {
 
 // ListSessions returns sessions matching q ordered by updated_at DESC.
 func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session, error) {
-	where, args := buildSessionFilters("s", q.Agent, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
+	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
 	if q.MinMessages > 0 {
 		where = append(where, "s.message_count >= ?")
 		args = append(args, q.MinMessages)
@@ -387,10 +451,10 @@ func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session,
 		limit = 50
 	}
 	sqlStr := `
-SELECT s.id, s.agent, s.native_id, s.machine_id, s.machine_name, s.title,
+SELECT s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
        s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
        s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local
+       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled
 FROM sessions s`
 	if len(where) > 0 {
 		sqlStr += " WHERE " + strings.Join(where, " AND ")
@@ -419,6 +483,7 @@ FROM sessions s`
 type SearchQuery struct {
 	Query     string
 	Agent     string
+	Account   string
 	Repo      string
 	Workspace string
 	Machine   string
@@ -458,7 +523,7 @@ func (s *Store) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) 
 }
 
 func (s *Store) runSearch(ctx context.Context, q SearchQuery, ftsExpr string) ([]SearchHit, error) {
-	where, args := buildSessionFilters("s", q.Agent, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
+	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
 	ftsWhere := []string{"messages_fts MATCH ?"}
 	ftsArgs := []any{ftsExpr}
 	if q.Role != "" {
@@ -502,10 +567,10 @@ ranked AS (
 	FROM matched
 )
 SELECT
-	s.id, s.agent, s.native_id, s.machine_id, s.machine_name, s.title,
+	s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
 	s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
 	s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-	s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local,
+	s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled,
 	r.snip, r.role, r.seq, r.hit_count, r.score
 FROM ranked r
 JOIN sessions s ON s.id = r.session_id
@@ -523,21 +588,22 @@ LIMIT ? OFFSET ?`
 	for rows.Next() {
 		var h SearchHit
 		var filesJSON string
-		var localInt int
+		var localInt, syncInt int
 		err := rows.Scan(
-			&h.Session.ID, &h.Session.Agent, &h.Session.NativeID,
+			&h.Session.ID, &h.Session.Agent, &h.Session.Account, &h.Session.NativeID,
 			&h.Session.MachineID, &h.Session.MachineName, &h.Session.Title,
 			&h.Session.WorkspacePath, &h.Session.RepoName, &h.Session.GitBranch,
 			&h.Session.Model, &h.Session.StartedAt, &h.Session.UpdatedAt,
 			&h.Session.MessageCount, &h.Session.InputTokens, &h.Session.OutputTokens,
 			&h.Session.CacheReadTokens, &filesJSON, &h.Session.ContentHash,
-			&h.Session.SourcePath, &localInt,
+			&h.Session.SourcePath, &localInt, &syncInt,
 			&h.Snippet, &h.MatchRole, &h.MatchSeq, &h.HitCount, &h.Rank,
 		)
 		if err != nil {
 			return nil, err
 		}
 		h.Session.IsLocal = localInt == 1
+		h.Session.NoSync = syncInt == 0
 		_ = json.Unmarshal([]byte(filesJSON), &h.Session.FilesTouched)
 		out = append(out, h)
 	}
@@ -552,10 +618,10 @@ func (s *Store) GetSessionBundle(ctx context.Context, idOrPrefix string) (*model
 		return nil, errors.New("empty session id")
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, agent, native_id, machine_id, machine_name, title,
+SELECT id, agent, account, native_id, machine_id, machine_name, title,
        workspace_path, repo_name, git_branch, model, started_at,
        updated_at, message_count, input_tokens, output_tokens,
-       cache_read_tokens, files_touched, content_hash, source_path, is_local
+       cache_read_tokens, files_touched, content_hash, source_path, is_local, sync_enabled
 FROM sessions
 WHERE id = ? OR native_id = ? OR id LIKE ? OR native_id LIKE ?
 ORDER BY updated_at DESC
@@ -675,17 +741,17 @@ func (s *Store) ClearCursors(ctx context.Context, agent string) error {
 	return err
 }
 
-// ListDirtyLocalSessions returns full SessionBundles for local sessions owned
-// by machineID whose content_hash has not yet been pushed.
+// ListDirtyLocalSessions returns full SessionBundles for local sync-enabled
+// sessions owned by machineID whose content_hash has not yet been pushed.
 func (s *Store) ListDirtyLocalSessions(ctx context.Context, machineID string) ([]*model.SessionBundle, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT s.id, s.agent, s.native_id, s.machine_id, s.machine_name, s.title,
+SELECT s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
        s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
        s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local
+       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled
 FROM sessions s
 LEFT JOIN sync_push_state p ON p.session_id = s.id
-WHERE s.is_local = 1 AND s.machine_id = ?
+WHERE s.is_local = 1 AND s.sync_enabled = 1 AND s.machine_id = ?
   AND (p.session_id IS NULL OR p.content_hash != s.content_hash)
 ORDER BY s.updated_at ASC`, machineID)
 	if err != nil {
@@ -788,6 +854,7 @@ type Stats struct {
 	TotalSessions int            `json:"total_sessions"`
 	TotalMessages int            `json:"total_messages"`
 	ByAgent       map[string]int `json:"by_agent"`
+	ByAccount     map[string]int `json:"by_account,omitempty"`
 	ByMachine     map[string]int `json:"by_machine"`
 	LastUpdatedAt int64          `json:"last_updated_at"`
 	DBSizeBytes   int64          `json:"db_size_bytes"`
@@ -821,6 +888,24 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 	rows.Close()
 
+	rows, err = s.db.QueryContext(ctx, `SELECT account, COUNT(*) FROM sessions WHERE account != '' GROUP BY account`)
+	if err != nil {
+		return st, err
+	}
+	for rows.Next() {
+		var acc string
+		var n int
+		if err := rows.Scan(&acc, &n); err != nil {
+			rows.Close()
+			return st, err
+		}
+		if st.ByAccount == nil {
+			st.ByAccount = make(map[string]int)
+		}
+		st.ByAccount[acc] = n
+	}
+	rows.Close()
+
 	rows, err = s.db.QueryContext(ctx, `SELECT CASE WHEN machine_name != '' THEN machine_name ELSE machine_id END, COUNT(*) FROM sessions GROUP BY 1`)
 	if err != nil {
 		return st, err
@@ -844,12 +929,16 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-func buildSessionFilters(alias, agent, repo, workspace, machine string, since, until time.Time) ([]string, []any) {
+func buildSessionFilters(alias, agent, account, repo, workspace, machine string, since, until time.Time) ([]string, []any) {
 	var where []string
 	var args []any
 	if agent != "" {
 		where = append(where, alias+".agent = ?")
 		args = append(args, normalizeAgentFilter(agent))
+	}
+	if strings.TrimSpace(account) != "" {
+		where = append(where, "LOWER("+alias+".account) = ?")
+		args = append(args, strings.ToLower(strings.TrimSpace(account)))
 	}
 	if repo != "" {
 		where = append(where, "LOWER("+alias+".repo_name) LIKE ?")
@@ -897,18 +986,19 @@ type rowScanner interface {
 func scanSession(r rowScanner) (model.Session, error) {
 	var sess model.Session
 	var filesJSON string
-	var localInt int
+	var localInt, syncInt int
 	err := r.Scan(
-		&sess.ID, &sess.Agent, &sess.NativeID, &sess.MachineID, &sess.MachineName,
+		&sess.ID, &sess.Agent, &sess.Account, &sess.NativeID, &sess.MachineID, &sess.MachineName,
 		&sess.Title, &sess.WorkspacePath, &sess.RepoName, &sess.GitBranch, &sess.Model,
 		&sess.StartedAt, &sess.UpdatedAt, &sess.MessageCount,
 		&sess.InputTokens, &sess.OutputTokens, &sess.CacheReadTokens,
-		&filesJSON, &sess.ContentHash, &sess.SourcePath, &localInt,
+		&filesJSON, &sess.ContentHash, &sess.SourcePath, &localInt, &syncInt,
 	)
 	if err != nil {
 		return sess, err
 	}
 	sess.IsLocal = localInt == 1
+	sess.NoSync = syncInt == 0
 	_ = json.Unmarshal([]byte(filesJSON), &sess.FilesTouched)
 	return sess, nil
 }

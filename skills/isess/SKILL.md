@@ -53,6 +53,7 @@ description: >-
 | `--repo <substr>` | `list`, `search` | Filter by repository name substring (e.g. `org/repo` or `repo`) |
 | `--workspace <substr>` | `list`, `search` | Filter by workspace path substring |
 | `--agent <name>` | `list`, `search` | Filter by agent: `claude`, `codex`, `cursor`, `agy` |
+| `--account <name>` | `list`, `search` | Filter by named account configured in `[[index.sources]]` (e.g. `work`, `personal`) |
 | `--machine <name>` | `list`, `search` | Filter by computer name or machine ID |
 | `--since` / `--until` | `list`, `search` | Time window (`24h`, `7d`, `2026-12-01`, or RFC3339) |
 | `--role <roles>` | `search`, `show` | Filter by role (`user`, `assistant`, `tool`, `system`) |
@@ -64,3 +65,7 @@ description: >-
 - Run `isess status` to check indexed counts by agent/machine, last update time, and whether the background service is running.
 - If a very recent local turn is missing, pass `--refresh` to `isess search` or run `isess index`.
 - If a session from another computer is missing, run `isess sync --pull-only` (only if the user wants to pull updates).
+
+## Setup & Multi-Account Configuration
+
+- Run `isess setup` for the full `config.toml` reference and step-by-step setup checklist (including multiple subscriptions/accounts via `[[index.sources]]`, `sync = false`, skill installation, and restarting the background service).
