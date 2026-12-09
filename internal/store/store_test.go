@@ -1,0 +1,95 @@
+package store
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/danhper/indexed-sessions/internal/model"
+)
+
+func TestStoreUpsertSearchAndFilters(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC).UnixMilli()
+	b1 := &model.SessionBundle{
+		V:         model.BundleVersion,
+		Op:        model.OpUpsert,
+		SessionID: "claude_code:sess-1",
+		Session: &model.Session{
+			ID:            "claude_code:sess-1",
+			Agent:         "claude_code",
+			NativeID:      "sess-1",
+			MachineID:     "mach-a",
+			MachineName:   "macbook",
+			Title:         "Fix SQLite FTS5 indexing",
+			WorkspacePath: "/Users/daniel/workspace/indexed-sessions",
+			RepoName:      "danhper/indexed-sessions",
+			Model:         "claude-opus",
+			StartedAt:     now - 60000,
+			UpdatedAt:     now,
+			MessageCount:  2,
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "How do we fix hyphenated FTS5 queries like state.vscdb?", Timestamp: now - 60000},
+			{Seq: 2, Role: "assistant", Content: "Fallback to quoting FTS5 terms when syntax error occurs.", Thinking: "secret-thought-xyz", Timestamp: now},
+		},
+	}
+	b1.Session.ContentHash = model.ComputeHash(b1)
+
+	changed, err := st.UpsertSession(ctx, b1, true, false)
+	if err != nil || !changed {
+		t.Fatalf("UpsertSession(1): changed=%v err=%v", changed, err)
+	}
+	// Second identical upsert should be a no-op.
+	changed, err = st.UpsertSession(ctx, b1, true, false)
+	if err != nil || changed {
+		t.Fatalf("UpsertSession(duplicate): changed=%v err=%v", changed, err)
+	}
+
+	// Thinking should not match when indexThinking=false.
+	hits, err := st.Search(ctx, SearchQuery{Query: "secret-thought-xyz"})
+	if err != nil {
+		t.Fatalf("Search thinking: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected 0 hits for unindexed thinking, got %d", len(hits))
+	}
+
+	// Punctuated query (state.vscdb) should safely fall back to quoted FTS5 terms.
+	hits, err = st.Search(ctx, SearchQuery{Query: "state.vscdb", Agent: "claude"})
+	if err != nil {
+		t.Fatalf("Search state.vscdb: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Session.ID != "claude_code:sess-1" {
+		t.Fatalf("unexpected hits: %+v", hits)
+	}
+
+	// Prefix lookup should resolve cleanly.
+	got, err := st.GetSessionBundle(ctx, "sess-1")
+	if err != nil {
+		t.Fatalf("GetSessionBundle: %v", err)
+	}
+	if len(got.Messages) != 2 || got.Messages[1].Thinking != "secret-thought-xyz" {
+		t.Fatalf("unexpected fetched messages: %+v", got.Messages)
+	}
+
+	// Dirty local session list & mark pushed.
+	dirty, err := st.ListDirtyLocalSessions(ctx, "mach-a")
+	if err != nil || len(dirty) != 1 {
+		t.Fatalf("ListDirtyLocalSessions: len=%d err=%v", len(dirty), err)
+	}
+	if err := st.MarkPushed(ctx, map[string]string{b1.Session.ID: b1.Session.ContentHash}); err != nil {
+		t.Fatalf("MarkPushed: %v", err)
+	}
+	dirty, err = st.ListDirtyLocalSessions(ctx, "mach-a")
+	if err != nil || len(dirty) != 0 {
+		t.Fatalf("ListDirtyLocalSessions after push: len=%d err=%v", len(dirty), err)
+	}
+}

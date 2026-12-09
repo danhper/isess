@@ -1,0 +1,247 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/pelletier/go-toml/v2"
+)
+
+// Config holds user-level configuration for isess.
+type Config struct {
+	MachineID   string      `toml:"machine_id"`
+	MachineName string      `toml:"machine_name"`
+	DBPath      string      `toml:"db_path"`
+	Index       IndexConfig `toml:"index"`
+	Sync        SyncConfig  `toml:"sync"`
+	Daemon      DaemonConfig `toml:"daemon"`
+}
+
+// IndexConfig controls local session collection and FTS indexing.
+type IndexConfig struct {
+	Agents            []string `toml:"agents,omitempty"`
+	IndexThinking     bool     `toml:"index_thinking"`
+	MaxMessageBytes   int      `toml:"max_message_bytes"`
+	IncludeAgentRuns  bool     `toml:"include_agent_runs"`
+	ExcludePaths      []string `toml:"exclude_paths,omitempty"`
+	ClaudeProjectsDir string   `toml:"claude_projects_dir,omitempty"`
+	CodexHomeDir      string   `toml:"codex_home_dir,omitempty"`
+	CursorStorePaths  []string `toml:"cursor_store_paths,omitempty"`
+	CursorProjectsDir string   `toml:"cursor_projects_dir,omitempty"`
+	AntigravityRoots  []string `toml:"antigravity_roots,omitempty"`
+}
+
+// SyncConfig configures cross-machine synchronization.
+type SyncConfig struct {
+	Backend          string `toml:"backend"`           // "" (disabled) or "folder"
+	FolderPath       string `toml:"folder_path"`       // path inside iCloud / Syncthing / Dropbox / local dir
+	CompactThreshold int    `toml:"compact_threshold"` // compact deltas after N files (default 25)
+}
+
+// DaemonConfig controls background watching and periodic sync.
+type DaemonConfig struct {
+	DebounceSeconds     int `toml:"debounce_seconds"`      // default 5
+	SweepIntervalSec    int `toml:"sweep_interval_sec"`    // default 180 (3m)
+	SyncIntervalSec     int `toml:"sync_interval_sec"`     // default 180 (3m)
+}
+
+// DefaultConfigPath returns ~/.config/indexed-sessions/config.toml (or ISESS_CONFIG).
+func DefaultConfigPath() string {
+	if p := os.Getenv("ISESS_CONFIG"); p != "" {
+		return expandHome(p)
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "indexed-sessions", "config.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "config.toml"
+	}
+	return filepath.Join(home, ".config", "indexed-sessions", "config.toml")
+}
+
+// DefaultDataDir returns ~/.local/share/indexed-sessions (or ISESS_DATA_DIR).
+func DefaultDataDir() string {
+	if p := os.Getenv("ISESS_DATA_DIR"); p != "" {
+		return expandHome(p)
+	}
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "indexed-sessions")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".indexed-sessions"
+	}
+	return filepath.Join(home, ".local", "share", "indexed-sessions")
+}
+
+// DefaultDBPath returns the default local SQLite database path.
+func DefaultDBPath() string {
+	return filepath.Join(DefaultDataDir(), "index.db")
+}
+
+// Default returns a populated default configuration.
+func Default() Config {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "unknown"
+	}
+	return Config{
+		MachineID:   uuid.NewString(),
+		MachineName: host,
+		DBPath:      DefaultDBPath(),
+		Index: IndexConfig{
+			MaxMessageBytes: 64 * 1024,
+		},
+		Sync: SyncConfig{
+			CompactThreshold: 25,
+		},
+		Daemon: DaemonConfig{
+			DebounceSeconds:  5,
+			SweepIntervalSec: 180,
+			SyncIntervalSec:  180,
+		},
+	}
+}
+
+// Load reads config from path (or DefaultConfigPath if empty). If the file does
+// not exist, it returns defaults with a stable machine_id persisted in the data
+// directory so repeated runs without `init` still share one machine identity.
+func Load(path string) (Config, error) {
+	if path == "" {
+		path = DefaultConfigPath()
+	}
+	cfg := Default()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			cfg.MachineID = loadOrCreateMachineID(filepath.Dir(cfg.DBPath))
+			cfg.normalize()
+			return cfg, nil
+		}
+		return Config{}, fmt.Errorf("reading config %s: %w", path, err)
+	}
+	if err := toml.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
+	}
+	cfg.normalize()
+	return cfg, nil
+}
+
+// Save writes cfg to path (creating parent directories as needed).
+func Save(path string, cfg Config) error {
+	if path == "" {
+		path = DefaultConfigPath()
+	}
+	cfg.normalize()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := toml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (c *Config) normalize() {
+	if c.DBPath == "" {
+		c.DBPath = DefaultDBPath()
+	}
+	c.DBPath = expandHome(c.DBPath)
+	if c.MachineID == "" {
+		c.MachineID = loadOrCreateMachineID(filepath.Dir(c.DBPath))
+	}
+	if c.MachineName == "" {
+		if h, err := os.Hostname(); err == nil && h != "" {
+			c.MachineName = h
+		} else {
+			c.MachineName = "unknown"
+		}
+	}
+	if c.Index.MaxMessageBytes <= 0 {
+		c.Index.MaxMessageBytes = 64 * 1024
+	}
+	if c.Index.ClaudeProjectsDir != "" {
+		c.Index.ClaudeProjectsDir = expandHome(c.Index.ClaudeProjectsDir)
+	}
+	if c.Index.CodexHomeDir != "" {
+		c.Index.CodexHomeDir = expandHome(c.Index.CodexHomeDir)
+	}
+	if c.Index.CursorProjectsDir != "" {
+		c.Index.CursorProjectsDir = expandHome(c.Index.CursorProjectsDir)
+	}
+	for i, p := range c.Index.CursorStorePaths {
+		c.Index.CursorStorePaths[i] = expandHome(p)
+	}
+	for i, p := range c.Index.AntigravityRoots {
+		c.Index.AntigravityRoots[i] = expandHome(p)
+	}
+	if c.Sync.FolderPath != "" {
+		c.Sync.FolderPath = expandHome(c.Sync.FolderPath)
+	}
+	if c.Sync.CompactThreshold <= 0 {
+		c.Sync.CompactThreshold = 25
+	}
+	if c.Daemon.DebounceSeconds <= 0 {
+		c.Daemon.DebounceSeconds = 5
+	}
+	if c.Daemon.SweepIntervalSec <= 0 {
+		c.Daemon.SweepIntervalSec = 180
+	}
+	if c.Daemon.SyncIntervalSec <= 0 {
+		c.Daemon.SyncIntervalSec = 180
+	}
+}
+
+func (c Config) DebounceDuration() time.Duration {
+	return time.Duration(c.Daemon.DebounceSeconds) * time.Second
+}
+
+func (c Config) SweepInterval() time.Duration {
+	return time.Duration(c.Daemon.SweepIntervalSec) * time.Second
+}
+
+func (c Config) SyncInterval() time.Duration {
+	return time.Duration(c.Daemon.SyncIntervalSec) * time.Second
+}
+
+func loadOrCreateMachineID(dataDir string) string {
+	p := filepath.Join(dataDir, "machine_id")
+	if b, err := os.ReadFile(p); err == nil {
+		if id := strings.TrimSpace(string(b)); id != "" {
+			return id
+		}
+	}
+	id := uuid.NewString()
+	if err := os.MkdirAll(dataDir, 0o755); err == nil {
+		_ = os.WriteFile(p, []byte(id+"\n"), 0o600)
+	}
+	return id
+}
+
+func expandHome(p string) string {
+	if p == "" || p[0] != '~' {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}

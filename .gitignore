@@ -1,0 +1,17 @@
+# Go build & test artifacts
+/isess
+/bin/
+*.test
+*.out
+coverage.txt
+
+# Local SQLite & dev data
+/*.db
+/*.db-shm
+/*.db-wal
+.tmp/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,42 @@
+# `isess` (`indexed-sessions`)
+
+Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
+
+## Quick Start
+
+```sh
+go build -o isess ./cmd/isess
+
+# Initialize config (optionally pointing at a synced folder such as iCloud Drive, Syncthing, or Dropbox)
+./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/indexed-sessions"
+
+# Incrementally index local sessions across all 4 agents
+./isess index
+
+# Inspect status and detected agent stores
+./isess status
+
+# Full-text search across all machines
+./isess search "sqlite fts5" --agent claude --since 30d
+
+# Interactive fuzzy search with fzf
+./isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview './isess show {1}'
+
+# Browse recent sessions and inspect one
+./isess list --repo indexed-sessions
+./isess show <id-or-prefix> --tools --thinking
+
+# Sync with other computers
+./isess sync
+
+# Run background auto-indexer + sync daemon (or install macOS launchd / Linux systemd user service)
+./isess daemon
+./isess service install
+```
+
+## Architecture
+
+- **`sessions/`** — Self-contained, zero-`internal/`-dependency Go library covering discovery and transcript-to-`session.Graph` parsing for Claude Code, Codex, Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`). Structured for easy extraction into a shared Go module later.
+- **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
+- **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`) and **periodic monthly compaction** (`v1/machines/<machine-id>/compacted/<YYYY-MM>-<hash8>.jsonl.gz`). Starts with an atomic `folder` backend; easily extensible to S3/R2, Git, or HTTP.
+- **`internal/daemon/`** — Debounced `fsnotify` watcher + periodic sweep/sync loop + macOS `launchd` / Linux `systemd --user` service installer.
