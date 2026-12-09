@@ -15,6 +15,9 @@ import (
 	"github.com/danhper/indexed-sessions/internal/daemon"
 	"github.com/danhper/indexed-sessions/internal/indexer"
 	"github.com/danhper/indexed-sessions/internal/skill"
+	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
+	"github.com/danhper/indexed-sessions/internal/sync/backend"
+	"github.com/danhper/indexed-sessions/internal/sync/folder"
 	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 	"github.com/spf13/cobra"
@@ -129,10 +132,50 @@ Important rules:
   folder_path       = "~/Library/Mobile Documents/com~apple~CloudDocs/indexed-sessions"
   compact_threshold = 25
 
+  [sync.encryption]
+  method           = "age"                                # "" (disabled) or "age"
+  identity_file    = "~/.config/indexed-sessions/age.key" # age X25519/hybrid or unencrypted SSH key (0600, outside sync folder)
+  # Or read key from OS keychain / secret manager instead of a file (daemon-safe):
+  # identity_command = ["security", "find-generic-password", "-a", "isess", "-s", "isess-age-key", "-w"]
+  # identity_command = ["secret-tool", "lookup", "service", "isess-age-key", "account", "isess"]
+  # Optional explicit recipients (defaults to the identity's own public key):
+  # recipients       = ["age1...", "ssh-ed25519 ..."]
+  # recipients_file  = "~/.config/indexed-sessions/recipients.txt"
+
   [daemon]
   debounce_seconds   = 5
   sweep_interval_sec = 180
   sync_interval_sec  = 180
+
+## Sync Encryption (age)
+
+Synced objects (` + "`*.jsonl.gz.age`" + `) can be client-side encrypted with ` + "`age`" + `
+while keeping the local SQLite DB (` + "`index.db`" + `) unencrypted for fast FTS5 search:
+
+  # Generate a new dedicated age key (~/.config/indexed-sessions/age.key, 0600):
+  isess encryption init
+
+  # Or store the key in macOS Keychain / Linux Secret Service (no key file on disk):
+  isess encryption init --keychain
+
+  # Or reuse an existing age key or unencrypted SSH key:
+  isess encryption init --identity-file ~/.ssh/id_ed25519
+
+  # Encrypt all existing plaintext sync files across all machines and mark format.json:
+  isess encryption migrate
+
+  # Inspect local key health + remote format/object counts, export key, or rotate keys:
+  isess encryption status
+  isess encryption pubkey
+  isess encryption export      # print key (or -o backup.key) to copy to another machine
+  isess encryption reencrypt --old-identity-file ~/.config/indexed-sessions/age.key.old
+
+Notes:
+- Never place ` + "`identity_file`" + ` inside ` + "`sync.folder_path`" + `.
+- Passphrase-protected SSH keys cannot be decrypted non-interactively by ` + "`isess daemon`" + `
+  (` + "`age`" + ` cannot decrypt via ` + "`ssh-agent`" + `); use a dedicated age key file (` + "`0600`" + `)
+  or ` + "`identity_command`" + ` (OS keychain).
+- Restart the background service (` + "`isess service install`" + `) after changing encryption config.
 
 ## Notes for Coding Agents Setting Up isess
 
@@ -261,6 +304,88 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		cfg.Sync.FolderPath = syncVal
 	}
 	syncConfigured := cfg.Sync.Backend != "" && cfg.Sync.FolderPath != ""
+
+	// Step 2b: Optional age encryption for synced objects
+	var remotePlaintextCount int
+	var remoteRequiresAge bool
+	if syncConfigured {
+		syncAbs := expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)
+		if rawStore, rerr := folder.New(syncAbs); rerr == nil {
+			if insp, ierr := agecrypt.InspectStore(ctx, rawStore); ierr == nil {
+				remotePlaintextCount = len(insp.PlaintextKeys)
+				remoteRequiresAge = insp.HasFormat && insp.Format.Encryption == "age"
+			}
+		}
+
+		enableEnc := cfg.Sync.Encryption.Enabled()
+		if remoteRequiresAge {
+			fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
+			enableEnc = true
+		} else {
+			var err error
+			enableEnc, err = prompter.PromptYesNo("Encrypt synced sessions at rest with age?", enableEnc)
+			if err != nil {
+				return err
+			}
+		}
+
+		if enableEnc {
+			defaultKey := cfg.Sync.Encryption.IdentityFile
+			if defaultKey == "" && len(cfg.Sync.Encryption.IdentityCommand) > 0 {
+				defaultKey = "keychain"
+			}
+			if defaultKey == "" {
+				defaultKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
+			}
+			keyCompleter := &pathCompleter{home: deps.homeDir}
+			keyPrompt := "  Age/SSH private key file path (new path generates key, or \"keychain\")"
+			if remoteRequiresAge {
+				keyPrompt = "  Existing age/SSH private key file path (or \"keychain\")"
+			}
+			keyVal, err := prompter.PromptLine(keyPrompt, shortenHome(defaultKey, deps.homeDir), keyCompleter)
+			if err != nil {
+				return err
+			}
+			cfg.Sync.Encryption.Method = "age"
+			if strings.EqualFold(strings.TrimSpace(keyVal), "keychain") {
+				if len(cfg.Sync.Encryption.IdentityCommand) == 0 {
+					kcCmd, kcerr := agecrypt.DefaultKeychainCommandForOS(deps.goos)
+					if kcerr != nil {
+						return kcerr
+					}
+					cfg.Sync.Encryption.IdentityCommand = kcCmd
+				}
+				cfg.Sync.Encryption.IdentityFile = ""
+				fmt.Fprintf(out, "  Configured keychain identity_command: %s\n", strings.Join(cfg.Sync.Encryption.IdentityCommand, " "))
+				fmt.Fprintln(out, "  (Run `isess encryption init --keychain` to generate/import a key into your OS keychain if not already stored.)")
+			} else {
+				expandedKey := expandHomeWith(strings.TrimSpace(keyVal), deps.homeDir)
+				if expandedKey == "" {
+					expandedKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
+				}
+				if config.PathWithinDir(expandedKey, expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)) {
+					return fmt.Errorf("identity file %s must not be inside sync folder %s", expandedKey, cfg.Sync.FolderPath)
+				}
+				cfg.Sync.Encryption.IdentityFile = expandedKey
+				cfg.Sync.Encryption.IdentityCommand = nil
+				if _, statErr := os.Stat(expandedKey); os.IsNotExist(statErr) {
+					if !remoteRequiresAge {
+						id, gerr := agecrypt.GenerateIdentityFile(expandedKey, false)
+						if gerr != nil {
+							return gerr
+						}
+						fmt.Fprintf(out, "  Generated new age key: %s (0600)\n", shortenHome(expandedKey, deps.homeDir))
+						fmt.Fprintf(out, "  Public key:            %s\n", id.Recipient().String())
+						fmt.Fprintln(out, "  Copy this key file securely to your other computers (never place it in the sync folder).")
+					} else {
+						fmt.Fprintf(out, "  Note: %s does not exist yet — copy your existing age key there before running `isess sync`.\n", shortenHome(expandedKey, deps.homeDir))
+					}
+				}
+			}
+		} else if !remoteRequiresAge {
+			cfg.Sync.Encryption = config.EncryptionConfig{}
+		}
+	}
 
 	// Step 3: Agent sources ([[index.sources]])
 	detected := detectAllAgentCandidates(deps.homeDir, deps.getenv, deps.goos)
@@ -449,7 +574,11 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	fmt.Fprintf(out, "\nSaved config to %s\n", cfgPath)
 	fmt.Fprintf(out, "  machine: %s (%s)\n", cfg.MachineName, cfg.MachineID)
 	if cfg.Sync.Backend != "" {
-		fmt.Fprintf(out, "  sync:    %s (%s)\n", cfg.Sync.Backend, cfg.Sync.FolderPath)
+		encSuffix := ""
+		if cfg.Sync.Encryption.Enabled() {
+			encSuffix = fmt.Sprintf(" [encrypted: %s]", cfg.Sync.Encryption.Method)
+		}
+		fmt.Fprintf(out, "  sync:    %s (%s)%s\n", cfg.Sync.Backend, cfg.Sync.FolderPath, encSuffix)
 	} else {
 		fmt.Fprintln(out, "  sync:    disabled")
 	}
@@ -526,6 +655,26 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
 
 		if cfg.Sync.Backend != "" && cfg.Sync.FolderPath != "" {
+			if cfg.Sync.Encryption.Enabled() && remotePlaintextCount > 0 {
+				doMigrate, merr := prompter.PromptYesNo(
+					fmt.Sprintf("Encrypt %d existing plaintext sync object(s) in remote folder now?", remotePlaintextCount), true)
+				if merr != nil {
+					st.Close()
+					lk.Release()
+					return merr
+				}
+				if doMigrate {
+					if rawStore, rerr := backend.OpenRaw(cfg.Sync); rerr != nil {
+						fmt.Fprintf(out, "  migration skipped: %v\n", rerr)
+					} else if ks, kerr := agecrypt.LoadKeySet(ctx, cfg.Sync.Encryption); kerr != nil {
+						fmt.Fprintf(out, "  migration skipped: %v\n", kerr)
+					} else if mrep, mmerr := agecrypt.Migrate(ctx, rawStore, ks, agecrypt.MigrateOptions{}); mmerr != nil {
+						fmt.Fprintf(out, "  migration error: %v\n", mmerr)
+					} else {
+						fmt.Fprintf(out, "Migrated %d plaintext object(s) to age encryption.\n", mrep.ObjectsMigrated)
+					}
+				}
+			}
 			doSync, serr := prompter.PromptYesNo("Run initial sync now?", true)
 			if serr != nil {
 				st.Close()
@@ -533,7 +682,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				return serr
 			}
 			if doSync {
-				eng, eerr := newSyncEngine(cfg, st)
+				eng, eerr := newSyncEngine(ctx, cfg, st)
 				if eerr != nil {
 					fmt.Fprintf(out, "  sync skipped: %v\n", eerr)
 				} else if srep, sserr := eng.Sync(ctx); sserr != nil {
