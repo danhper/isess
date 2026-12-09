@@ -23,8 +23,9 @@ type Config struct {
 }
 
 // SourceConfig configures one named or custom agent account/storage directory.
-// When any [[index.sources]] entries exist for a given agent, they replace the
-// default discovery path for that agent while leaving other agents unaffected.
+// When any [[index.sources]] entries exist in config.toml, ONLY the configured
+// sources are indexed, watched, and targeted by `isess skill`. When
+// [[index.sources]] is empty, all default local agent stores are discovered.
 // Use Paths (or single-path shorthand Path) to list one or more directories
 // belonging to the same account (for example, Antigravity + Antigravity CLI,
 // or Cursor IDE + Cursor CLI).

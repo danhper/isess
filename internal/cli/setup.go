@@ -83,12 +83,12 @@ Add ` + "`[[index.sources]]`" + ` entries to ~/.config/indexed-sessions/config.t
   paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 
 Important rules:
+- Explicit sources behavior: When ` + "`[[index.sources]]`" + ` is present in config.toml,
+  ONLY the sources listed there are indexed, watched by the daemon, shown in
+  ` + "`isess status`" + `, and targeted by ` + "`isess skill`" + `. Include every agent/account
+  you want to use (if ` + "`[[index.sources]]`" + ` is omitted, all 4 default agents are
+  auto-discovered).
 - Each entry accepts ` + "`paths = [...]`" + ` (or single-path shorthand ` + "`path = \"...\"`" + `).
-- Replace-default behavior: When one or more ` + "`[[index.sources]]`" + ` entries exist
-  for an agent, they REPLACE that agent's default path (including env vars like
-  CLAUDE_CONFIG_DIR or CODEX_HOME). Include the primary directory (e.g. ~/.claude)
-  alongside secondary ones (e.g. ~/.claude.personal).
-- Other agents without ` + "`[[index.sources]]`" + ` entries keep their normal defaults.
 - Supported agents & path conventions:
     claude       root dir (~/.claude, ~/.claude.personal) or .../projects
     codex        root dir (~/.codex, ~/.codex.personal) or .../sessions
@@ -255,11 +255,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 	syncConfigured := cfg.Sync.Backend != "" && cfg.Sync.FolderPath != ""
 
-	// Step 3: Multiple accounts / custom agent sources
-	candidates := detectCandidateAccountDirs(deps.homeDir, deps.getenv)
-	multiAgents := agentsWithMultipleCandidates(candidates)
+	// Step 3: Agent sources ([[index.sources]])
+	detected := detectAllAgentCandidates(deps.homeDir, deps.getenv, deps.goos)
+	candidates := candidatePathsByAgent(detected)
 
 	fmt.Fprintln(out)
+	configureSources := true
 	if len(cfg.Index.Sources) > 0 {
 		fmt.Fprintln(out, "Currently configured [[index.sources]]:")
 		for _, s := range cfg.Index.Sources {
@@ -278,55 +279,77 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			}
 			fmt.Fprintf(out, "  - %-18s %s%s\n", label, strings.Join(shortPaths, ", "), syncLabel)
 		}
-	}
-
-	defaultConfigureAccounts := len(multiAgents) > 0
-	accountPrompt := "Configure multiple accounts / custom agent directories?"
-	if len(multiAgents) > 0 {
-		var parts []string
-		for _, ag := range multiAgents {
-			short := make([]string, len(candidates[ag]))
-			for i, p := range candidates[ag] {
-				short[i] = shortenHome(p, deps.homeDir)
-			}
-			parts = append(parts, fmt.Sprintf("%s: %s", ag, strings.Join(short, ", ")))
+		var err error
+		configureSources, err = promptYesNo(out, reader, "Reconfigure agent sources?", false)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(out, "Detected multiple directories (%s).\n", strings.Join(parts, "; "))
-		accountPrompt = "Configure named accounts for these directories?"
 	}
 
-	configureAccounts, err := promptYesNo(out, reader, accountPrompt, defaultConfigureAccounts)
-	if err != nil {
-		return err
-	}
-	if configureAccounts {
+	if configureSources {
 		var newSources []config.SourceConfig
 
-		// Walk through detected multi-dir agents first for fast confirmation.
-		for _, ag := range multiAgents {
-			dirs := candidates[ag]
-			fmt.Fprintf(out, "\nConfiguring %s accounts:\n", ag)
-			for _, dir := range dirs {
-				displayDir := shortenHome(dir, deps.homeDir)
-				include, err := promptYesNo(out, reader, fmt.Sprintf("  Include %s?", displayDir), true)
+		// Index existing sources by canonical path so re-running setup preserves
+		// previously chosen account names and sync flags as defaults.
+		existingByPath := make(map[string]config.SourceConfig)
+		for _, sc := range cfg.Index.Sources {
+			for _, p := range sc.AllPaths() {
+				existingByPath[filepath.Clean(expandHomeWith(p, deps.homeDir))] = sc
+			}
+		}
+
+		// Count detected candidates per agent to know when to suggest names (e.g. work/personal).
+		candCountByAgent := make(map[string]int)
+		candDirsByAgent := make(map[string][]string)
+		for _, dc := range detected {
+			candCountByAgent[dc.Agent]++
+			if len(dc.Paths) > 0 {
+				candDirsByAgent[dc.Agent] = append(candDirsByAgent[dc.Agent], dc.Paths[0])
+			}
+		}
+
+		if len(detected) > 0 {
+			fmt.Fprintln(out, "Detected local agents (only selected sources will be indexed):")
+			for _, dc := range detected {
+				fmt.Fprintf(out, "  - %-12s %s\n", dc.Agent, formatShortPaths(dc.Paths, deps.homeDir))
+			}
+			fmt.Fprintln(out)
+
+			for _, dc := range detected {
+				displayPaths := formatShortPaths(dc.Paths, deps.homeDir)
+				include, err := promptYesNo(out, reader, fmt.Sprintf("Include %s (%s)?", dc.Agent, displayPaths), true)
 				if err != nil {
 					return err
 				}
 				if !include {
 					continue
 				}
-				suggestedName := suggestAccountName(ag, dir, dirs)
-				name, err := promptLine(out, reader, fmt.Sprintf("  Account name for %s", displayDir), suggestedName)
+
+				suggestedName := ""
+				defaultSync := true
+				if prev, ok := matchExistingSource(dc.Paths, existingByPath, deps.homeDir); ok {
+					suggestedName = prev.Name
+					defaultSync = prev.SyncEnabled()
+				} else if candCountByAgent[dc.Agent] > 1 && len(dc.Paths) > 0 {
+					suggestedName = suggestAccountName(dc.Agent, dc.Paths[0], candDirsByAgent[dc.Agent])
+				}
+
+				namePrompt := fmt.Sprintf("  Account name for %s (%s) (optional)", dc.Agent, displayPaths)
+				name, err := promptLine(out, reader, namePrompt, suggestedName)
 				if err != nil {
 					return err
 				}
 				sc := config.SourceConfig{
-					Agent: ag,
+					Agent: dc.Agent,
 					Name:  name,
-					Paths: []string{dir},
+					Paths: dc.Paths,
 				}
 				if syncConfigured {
-					syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, displayDir)), true)
+					label := dc.Agent
+					if name != "" {
+						label += "/" + name
+					}
+					syncIt, err := promptYesNo(out, reader, fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
 					if err != nil {
 						return err
 					}
@@ -337,6 +360,8 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				}
 				newSources = append(newSources, sc)
 			}
+		} else {
+			fmt.Fprintln(out, "No local agent directories detected automatically.")
 		}
 
 		// Allow adding additional agent directories manually.
@@ -592,17 +617,21 @@ func promptYesNo(out io.Writer, reader *bufio.Reader, label string, defaultYes b
 	}
 }
 
-func detectCandidateAccountDirs(home string, getenv func(string) string) map[string][]string {
-	out := map[string][]string{}
-	if home == "" {
-		return out
-	}
-	entries, err := os.ReadDir(home)
-	if err != nil {
-		return out
-	}
+type detectedCandidate struct {
+	Agent string
+	Paths []string
+}
 
-	add := func(agent, p string) {
+func detectAllAgentCandidates(home string, getenv func(string) string, goos string) []detectedCandidate {
+	if home == "" {
+		return nil
+	}
+	entries, _ := os.ReadDir(home)
+
+	var claudeDirs, codexDirs, extraCursorDirs, agyDirs []string
+	var primaryCursorPaths []string
+
+	addUniqueDir := func(dst *[]string, p string) {
 		if p == "" {
 			return
 		}
@@ -611,12 +640,28 @@ func detectCandidateAccountDirs(home string, getenv func(string) string) map[str
 		if err != nil || !info.IsDir() {
 			return
 		}
-		for _, prev := range out[agent] {
+		for _, prev := range *dst {
 			if prev == c {
 				return
 			}
 		}
-		out[agent] = append(out[agent], c)
+		*dst = append(*dst, c)
+	}
+	addUniqueFile := func(dst *[]string, p string) {
+		if p == "" {
+			return
+		}
+		c := filepath.Clean(p)
+		info, err := os.Stat(c)
+		if err != nil || info.IsDir() {
+			return
+		}
+		for _, prev := range *dst {
+			if prev == c {
+				return
+			}
+		}
+		*dst = append(*dst, c)
 	}
 
 	isBackupName := func(name string) bool {
@@ -640,47 +685,111 @@ func detectCandidateAccountDirs(home string, getenv func(string) string) map[str
 		full := filepath.Join(home, name)
 		switch {
 		case name == ".claude" || strings.HasPrefix(name, ".claude.") || strings.HasPrefix(name, ".claude-"):
-			add("claude", full)
+			addUniqueDir(&claudeDirs, full)
 		case name == ".codex" || strings.HasPrefix(name, ".codex.") || strings.HasPrefix(name, ".codex-"):
-			add("codex", full)
+			addUniqueDir(&codexDirs, full)
 		case name == ".cursor":
-			add("cursor", full)
+			addUniqueDir(&primaryCursorPaths, full)
 		case strings.HasPrefix(name, ".cursor.") || strings.HasPrefix(name, ".cursor-"):
 			// Avoid unrelated dirs like ~/.cursor-server unless they look like a Cursor profile.
 			if dirExists(filepath.Join(full, "projects")) || dirExists(filepath.Join(full, "skills")) {
-				add("cursor", full)
+				addUniqueDir(&extraCursorDirs, full)
 			}
 		}
 	}
 
-	add("antigravity", filepath.Join(home, ".gemini", "antigravity"))
-	add("antigravity", filepath.Join(home, ".gemini", "antigravity-cli"))
-
 	if getenv != nil {
 		if env := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")); env != "" {
-			add("claude", env)
+			addUniqueDir(&claudeDirs, expandHomeWith(env, home))
 		}
 		if env := strings.TrimSpace(getenv("CODEX_HOME")); env != "" {
-			add("codex", env)
+			addUniqueDir(&codexDirs, expandHomeWith(env, home))
 		}
 	}
 
-	for ag := range out {
-		sort.Strings(out[ag])
+	// Detect Cursor IDE state.vscdb alongside ~/.cursor.
+	var cursorIDEStore string
+	if goos == "darwin" {
+		cursorIDEStore = filepath.Join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb")
+	} else {
+		cursorIDEStore = filepath.Join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb")
+	}
+	addUniqueFile(&primaryCursorPaths, cursorIDEStore)
+
+	// Detect Antigravity roots (~/.gemini/antigravity, ~/.gemini/antigravity-cli, Orca agy-sessions/*).
+	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity"))
+	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity-cli"))
+	var orcaBases []string
+	if goos == "darwin" {
+		orcaBases = append(orcaBases, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
+	} else {
+		if getenv != nil {
+			if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
+				orcaBases = append(orcaBases, filepath.Join(xdg, "orca", "agy-sessions"))
+			}
+		}
+		orcaBases = append(orcaBases,
+			filepath.Join(home, ".local", "share", "orca", "agy-sessions"),
+			filepath.Join(home, ".config", "orca", "agy-sessions"),
+		)
+	}
+	for _, base := range orcaBases {
+		if subs, err := os.ReadDir(base); err == nil {
+			for _, sub := range subs {
+				if sub.IsDir() {
+					addUniqueDir(&agyDirs, filepath.Join(base, sub.Name()))
+				}
+			}
+		}
+	}
+
+	sort.Strings(claudeDirs)
+	sort.Strings(codexDirs)
+	sort.Strings(extraCursorDirs)
+	sort.Strings(agyDirs)
+
+	var out []detectedCandidate
+	for _, d := range claudeDirs {
+		out = append(out, detectedCandidate{Agent: "claude", Paths: []string{d}})
+	}
+	for _, d := range codexDirs {
+		out = append(out, detectedCandidate{Agent: "codex", Paths: []string{d}})
+	}
+	if len(primaryCursorPaths) > 0 {
+		out = append(out, detectedCandidate{Agent: "cursor", Paths: primaryCursorPaths})
+	}
+	for _, d := range extraCursorDirs {
+		out = append(out, detectedCandidate{Agent: "cursor", Paths: []string{d}})
+	}
+	if len(agyDirs) > 0 {
+		out = append(out, detectedCandidate{Agent: "antigravity", Paths: agyDirs})
 	}
 	return out
 }
 
-func agentsWithMultipleCandidates(cands map[string][]string) []string {
-	var out []string
-	// Antigravity IDE (~/.gemini/antigravity) and CLI (~/.gemini/antigravity-cli)
-	// typically represent the same account across apps, not separate accounts.
-	for _, ag := range []string{"claude", "codex", "cursor"} {
-		if len(cands[ag]) > 1 {
-			out = append(out, ag)
-		}
+func candidatePathsByAgent(detected []detectedCandidate) map[string][]string {
+	out := make(map[string][]string)
+	for _, dc := range detected {
+		out[dc.Agent] = append(out[dc.Agent], dc.Paths...)
 	}
 	return out
+}
+
+func formatShortPaths(paths []string, home string) string {
+	short := make([]string, len(paths))
+	for i, p := range paths {
+		short[i] = shortenHome(p, home)
+	}
+	return strings.Join(short, ", ")
+}
+
+func matchExistingSource(paths []string, existingByPath map[string]config.SourceConfig, home string) (config.SourceConfig, bool) {
+	for _, p := range paths {
+		if sc, ok := existingByPath[filepath.Clean(expandHomeWith(p, home))]; ok {
+			return sc, true
+		}
+	}
+	return config.SourceConfig{}, false
 }
 
 func suggestAccountName(agent, dir string, siblings []string) string {
