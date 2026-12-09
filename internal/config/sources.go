@@ -48,9 +48,9 @@ func (c *Config) validate() error {
 }
 
 // ResolvedSource describes one concrete local agent store after applying
-// [[index.sources]] overrides (which replace the default for any agent that has
-// configured sources) or falling back to legacy config fields, env vars, and
-// OS defaults.
+// [[index.sources]] (when configured, only those sources are used) or falling
+// back to legacy config fields, env vars, and OS defaults when [[index.sources]]
+// is empty.
 type ResolvedSource struct {
 	Agent       vendors.Slug
 	Account     string   // optional account label (e.g. "work", "personal"); empty for default
@@ -165,10 +165,10 @@ func (s ResolvedSource) WatchDirs() []string {
 	return dedupePaths(dirs)
 }
 
-// ResolveSources computes the full ordered list of local agent sources from cfg.
-// If [[index.sources]] defines one or more entries for an agent, those entries
-// completely replace the default source for that agent while other agents keep
-// their defaults.
+// ResolveSources computes the ordered list of local agent sources from cfg.
+// When [[index.sources]] is non-empty, ONLY those configured sources are
+// returned (in config order). When [[index.sources]] is empty, default sources
+// for all supported agents are returned.
 func ResolveSources(cfg Config) ([]ResolvedSource, error) {
 	home, _ := os.UserHomeDir()
 	return resolveSourcesWith(cfg, home, os.Getenv, cursortranscript.DefaultStorePath, agytranscript.DefaultRoots)
@@ -185,20 +185,17 @@ func resolveSourcesWith(
 		return nil, err
 	}
 
-	byAgent := make(map[vendors.Slug][]SourceConfig)
-	for _, sc := range cfg.Index.Sources {
-		slug, _ := ParseAgentSlug(sc.Agent)
-		byAgent[slug] = append(byAgent[slug], sc)
+	if len(cfg.Index.Sources) > 0 {
+		out := make([]ResolvedSource, 0, len(cfg.Index.Sources))
+		for _, sc := range cfg.Index.Sources {
+			slug, _ := ParseAgentSlug(sc.Agent)
+			out = append(out, resolveConfiguredSource(slug, sc))
+		}
+		return out, nil
 	}
 
 	var out []ResolvedSource
 	for _, slug := range allAgents {
-		if configured := byAgent[slug]; len(configured) > 0 {
-			for _, sc := range configured {
-				out = append(out, resolveConfiguredSource(slug, sc))
-			}
-			continue
-		}
 		out = append(out, resolveDefaultSource(slug, cfg, home, getenv, defaultCursorStore, defaultAgyRoots))
 	}
 	return out, nil

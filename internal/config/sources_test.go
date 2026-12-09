@@ -10,7 +10,7 @@ import (
 
 func boolPtr(b bool) *bool { return &b }
 
-func TestResolveSourcesReplacesDefaultPerAgent(t *testing.T) {
+func TestResolveSourcesOnlyUsesConfiguredSources(t *testing.T) {
 	home := t.TempDir()
 	workDir := filepath.Join(home, ".claude")
 	personalDir := filepath.Join(home, ".claude.personal")
@@ -23,8 +23,8 @@ func TestResolveSourcesReplacesDefaultPerAgent(t *testing.T) {
 
 	cfg := Default()
 	cfg.Index.Sources = []SourceConfig{
-		{Agent: "claude", Name: "work", Path: workDir, Sync: boolPtr(false)},
-		{Agent: "claude", Name: "personal", Path: personalDir},
+		{Agent: "claude", Name: "work", Paths: []string{workDir}, Sync: boolPtr(false)},
+		{Agent: "claude", Name: "personal", Paths: []string{personalDir}},
 	}
 
 	sources, err := resolveSourcesWith(
@@ -43,9 +43,9 @@ func TestResolveSourcesReplacesDefaultPerAgent(t *testing.T) {
 		t.Fatalf("resolveSourcesWith: %v", err)
 	}
 
-	// Expect 2 claude sources (replacing default) + 3 defaults (codex, cursor, antigravity).
-	if len(sources) != 5 {
-		t.Fatalf("expected 5 resolved sources, got %d: %+v", len(sources), sources)
+	// Only configured [[index.sources]] entries should be returned (not unconfigured agents).
+	if len(sources) != 2 {
+		t.Fatalf("expected 2 resolved sources, got %d: %+v", len(sources), sources)
 	}
 	if sources[0].Agent != vendors.ClaudeCode || sources[0].Account != "work" || sources[0].SyncEnabled {
 		t.Fatalf("unexpected source[0]: %+v", sources[0])
@@ -59,15 +59,21 @@ func TestResolveSourcesReplacesDefaultPerAgent(t *testing.T) {
 	if want := filepath.Join(personalDir, "projects"); len(sources[1].ClaudeProjectsDirs) != 1 || sources[1].ClaudeProjectsDirs[0] != want {
 		t.Fatalf("source[1].ClaudeProjectsDirs=%v want [%q]", sources[1].ClaudeProjectsDirs, want)
 	}
-	// Other agents retain their defaults.
-	if sources[2].Agent != vendors.Codex || sources[2].Account != "" || len(sources[2].CodexHomeDirs) != 1 || sources[2].CodexHomeDirs[0] != filepath.Join(home, ".codex") {
-		t.Fatalf("unexpected codex default source: %+v", sources[2])
+
+	// When [[index.sources]] is empty, all 4 default agents should still be resolved.
+	emptyCfg := Default()
+	defaults, err := resolveSourcesWith(
+		emptyCfg,
+		home,
+		func(string) string { return "" },
+		func() string { return "" },
+		func() []string { return nil },
+	)
+	if err != nil {
+		t.Fatalf("resolveSourcesWith(empty): %v", err)
 	}
-	if sources[3].Agent != vendors.Cursor || sources[3].Account != "" {
-		t.Fatalf("unexpected cursor default source: %+v", sources[3])
-	}
-	if sources[4].Agent != vendors.Antigravity || sources[4].Account != "" {
-		t.Fatalf("unexpected antigravity default source: %+v", sources[4])
+	if len(defaults) != 4 || defaults[0].Agent != vendors.ClaudeCode || defaults[1].Agent != vendors.Codex || defaults[2].Agent != vendors.Cursor || defaults[3].Agent != vendors.Antigravity {
+		t.Fatalf("expected 4 default agents when sources empty, got %+v", defaults)
 	}
 }
 
