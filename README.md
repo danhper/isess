@@ -49,16 +49,22 @@ To index multiple accounts for an agent (for example, work and personal Claude C
 [[index.sources]]
 agent = "claude"
 name  = "work"
-path  = "~/.claude"
+paths = ["~/.claude"]
 sync  = false # optional: index locally, never push to remote sync folder
 
 [[index.sources]]
 agent = "claude"
 name  = "personal"
-path  = "~/.claude.personal"
+paths = ["~/.claude.personal"]
+
+# One account can list multiple paths (e.g. Antigravity IDE + CLI, or Cursor IDE + CLI):
+[[index.sources]]
+agent = "antigravity"
+name  = "work"
+paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 ```
 
-When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
+Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
 
 ## Architecture
 
