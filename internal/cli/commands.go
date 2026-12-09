@@ -27,6 +27,11 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize isess config file and machine identity",
+		Long: "Initialize ~/.config/indexed-sessions/config.toml (or $ISESS_CONFIG) with a\n" +
+			"machine identity and optional sync folder.\n\n" +
+			"For multiple accounts/subscriptions (e.g. ~/.claude and ~/.claude.personal),\n" +
+			"add [[index.sources]] entries to config.toml. Run `isess setup` for the full\n" +
+			"configuration reference and agent setup checklist.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfgPath := flags.configPath
 			if cfgPath == "" {

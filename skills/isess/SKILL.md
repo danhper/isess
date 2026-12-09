@@ -65,3 +65,7 @@ description: >-
 - Run `isess status` to check indexed counts by agent/machine, last update time, and whether the background service is running.
 - If a very recent local turn is missing, pass `--refresh` to `isess search` or run `isess index`.
 - If a session from another computer is missing, run `isess sync --pull-only` (only if the user wants to pull updates).
+
+## Setup & Multi-Account Configuration
+
+- Run `isess setup` for the full `config.toml` reference and step-by-step setup checklist (including multiple subscriptions/accounts via `[[index.sources]]`, `sync = false`, skill installation, and restarting the background service).

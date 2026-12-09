@@ -58,7 +58,7 @@ name  = "personal"
 path  = "~/.claude.personal"
 ```
 
-When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`.
+When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` (or `isess help setup`) for the complete `config.toml` reference and setup checklist (also useful when asking a coding agent to configure `isess`).
 
 ## Architecture
 
