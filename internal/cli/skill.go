@@ -285,6 +285,30 @@ func promptSkillSelectionReader(
 	heading string,
 	defaultLabel string,
 ) ([]skill.Target, bool, error) {
+	readLine := func(prompt string) (string, error) {
+		fmt.Fprint(out, prompt)
+		line, err := reader.ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		if err == io.EOF && line == "" {
+			return "", io.EOF
+		}
+		return line, nil
+	}
+	return promptSkillSelectionFunc(out, readLine, mgr, choices, statuses, defaultIdx, heading, defaultLabel)
+}
+
+func promptSkillSelectionFunc(
+	out io.Writer,
+	readLine func(prompt string) (string, error),
+	mgr *skill.Manager,
+	choices []skill.Target,
+	statuses []skill.TargetStatus,
+	defaultIdx []int,
+	heading string,
+	defaultLabel string,
+) ([]skill.Target, bool, error) {
 	fmt.Fprintln(out, heading)
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	for i, c := range choices {
@@ -309,21 +333,19 @@ func promptSkillSelectionReader(
 		promptSuffix = fmt.Sprintf(`"all", "q" to cancel, or Enter for %s [%s]`, defaultLabel, strings.Join(defaultNums, ","))
 	}
 
+	prompt := fmt.Sprintf("Enter numbers/names (%s): ", promptSuffix)
+	fmt.Fprintln(out)
 	for {
-		fmt.Fprintf(out, "\nEnter numbers/names (%s): ", promptSuffix)
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
+		line, err := readLine(prompt)
+		if err != nil {
+			if err == io.EOF {
+				return nil, true, nil
+			}
 			return nil, false, err
-		}
-		if err == io.EOF && strings.TrimSpace(line) == "" {
-			return nil, true, nil
 		}
 		picked, canceled, perr := mgr.ParseSelection(line, choices, defaultIdx)
 		if perr != nil {
 			fmt.Fprintf(out, "  %v\n", perr)
-			if err == io.EOF {
-				return nil, false, perr
-			}
 			continue
 		}
 		return picked, canceled, nil
