@@ -41,6 +41,25 @@ go build -o isess ./cmd/isess
 ./isess service install
 ```
 
+## Multiple Accounts
+
+To index multiple accounts for an agent (for example, work and personal Claude Code config directories), add `[[index.sources]]` entries in `~/.config/indexed-sessions/config.toml`:
+
+```toml
+[[index.sources]]
+agent = "claude"
+name  = "work"
+path  = "~/.claude"
+sync  = false # optional: index locally, never push to remote sync folder
+
+[[index.sources]]
+agent = "claude"
+name  = "personal"
+path  = "~/.claude.personal"
+```
+
+When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` (or `isess help setup`) for the complete `config.toml` reference and setup checklist (also useful when asking a coding agent to configure `isess`).
+
 ## Architecture
 
 - **`sessions/`** — Self-contained, zero-`internal/`-dependency Go library covering discovery and transcript-to-`session.Graph` parsing for Claude Code, Codex, Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`). Structured for easy extraction into a shared Go module later.

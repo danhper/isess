@@ -33,8 +33,13 @@ func Execute() error {
 func NewRootCmd() *cobra.Command {
 	flags := &appFlags{}
 	root := &cobra.Command{
-		Use:           "isess",
-		Short:         "Index, search, and sync coding agent sessions across computers",
+		Use:   "isess",
+		Short: "Index, search, and sync coding agent sessions across computers",
+		Long: "Index, full-text search, and sync coding-agent sessions from Claude Code,\n" +
+			"Codex, Cursor (IDE + CLI), and Antigravity into a local SQLite + FTS5 DB.\n\n" +
+			"Config: ~/.config/indexed-sessions/config.toml ($ISESS_CONFIG)\n" +
+			"Run `isess setup` (or `isess help setup`) for complete setup, multi-account\n" +
+			"`[[index.sources]]`, sync, skill, and daemon instructions.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -43,6 +48,7 @@ func NewRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newInitCmd(flags),
+		newSetupCmd(),
 		newIndexCmd(flags),
 		newSyncCmd(flags),
 		newSearchCmd(flags),
@@ -51,7 +57,7 @@ func NewRootCmd() *cobra.Command {
 		newStatusCmd(flags),
 		newDaemonCmd(flags),
 		newServiceCmd(flags),
-		newSkillCmd(),
+		newSkillCmd(flags),
 	)
 	return root
 }
@@ -144,6 +150,14 @@ func shortAgent(agent string) string {
 	default:
 		return agent
 	}
+}
+
+func formatAgentLabel(agent, account string) string {
+	base := shortAgent(agent)
+	if strings.TrimSpace(account) == "" {
+		return base
+	}
+	return base + "/" + account
 }
 
 func shortID(id string) string {

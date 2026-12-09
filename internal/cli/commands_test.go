@@ -265,3 +265,152 @@ func TestSkillInteractivePromptAndCLIHelpers(t *testing.T) {
 		t.Fatalf("unexpected uninstall output:\n%s", out.String())
 	}
 }
+
+func TestCLIAccountFiltersAndDisplay(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "index.db")
+	cfgPath := filepath.Join(tmp, "config.toml")
+	workDir := filepath.Join(tmp, "claude-work")
+	personalDir := filepath.Join(tmp, "claude-personal")
+	if err := os.MkdirAll(filepath.Join(workDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(personalDir, "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgTOML := "machine_id = \"m1\"\nmachine_name = \"devbox\"\ndb_path = " + jsonQuote(dbPath) + "\n\n" +
+		"[[index.sources]]\nagent = \"claude\"\nname = \"work\"\npath = " + jsonQuote(workDir) + "\nsync = false\n\n" +
+		"[[index.sources]]\nagent = \"claude\"\nname = \"personal\"\npath = " + jsonQuote(personalDir) + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
+	for _, tc := range []struct {
+		id, account, title, content string
+		noSync                      bool
+	}{
+		{"claude_code:w1", "work", "Work auth refactor", "oauth work token", true},
+		{"claude_code:p1", "personal", "Personal blog setup", "oauth personal blog", false},
+	} {
+		b := &model.SessionBundle{
+			V:         model.BundleVersion,
+			Op:        model.OpUpsert,
+			SessionID: tc.id,
+			Session: &model.Session{
+				ID:           tc.id,
+				Agent:        "claude_code",
+				Account:      tc.account,
+				NativeID:     strings.TrimPrefix(tc.id, "claude_code:"),
+				MachineID:    "m1",
+				MachineName:  "devbox",
+				Title:        tc.title,
+				RepoName:     "org/repo",
+				UpdatedAt:    now,
+				MessageCount: 1,
+				NoSync:       tc.noSync,
+			},
+			Messages: []model.Message{{Seq: 1, Role: "user", Content: tc.content, Timestamp: now}},
+		}
+		b.Session.ContentHash = model.ComputeHash(b)
+		if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+
+	runCmd := func(args ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(append([]string{"--config", cfgPath}, args...))
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// list --account personal shows claude/personal and hides work.
+	out, err := runCmd("list", "--account", "personal")
+	if err != nil {
+		t.Fatalf("list --account personal: %v", err)
+	}
+	if !strings.Contains(out, "claude/personal") || !strings.Contains(out, "Personal blog setup") || strings.Contains(out, "Work auth refactor") {
+		t.Fatalf("unexpected list --account output:\n%s", out)
+	}
+
+	// search --account work finds only the work session.
+	out, err = runCmd("search", "oauth", "--account", "work")
+	if err != nil {
+		t.Fatalf("search --account work: %v", err)
+	}
+	if !strings.Contains(out, "[claude/work]") || !strings.Contains(out, "Work auth refactor") || strings.Contains(out, "Personal blog setup") {
+		t.Fatalf("unexpected search --account output:\n%s", out)
+	}
+
+	// show displays the account in markdown and plain output.
+	out, err = runCmd("show", "p1", "--markdown")
+	if err != nil {
+		t.Fatalf("show p1 --markdown: %v", err)
+	}
+	if !strings.Contains(out, "**Account:** personal") {
+		t.Fatalf("expected Account line in show --markdown:\n%s", out)
+	}
+
+	// status displays By account and [local-only] tag on work source.
+	out, err = runCmd("status")
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	for _, want := range []string{"By account:", "work", "personal", "claude_code (work)", "[local-only]", "claude_code (personal)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in status output:\n%s", want, out)
+		}
+	}
+}
+
+func TestSetupAndHelpCommands(t *testing.T) {
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("args %v failed: %v", args, err)
+		}
+		return buf.String()
+	}
+
+	rootHelp := run("--help")
+	if !strings.Contains(rootHelp, "isess setup") || !strings.Contains(rootHelp, "[[index.sources]]") {
+		t.Fatalf("expected root --help to point to setup & [[index.sources]]:\n%s", rootHelp)
+	}
+
+	for _, args := range [][]string{{"setup"}, {"help", "setup"}} {
+		out := run(args...)
+		for _, want := range []string{
+			"~/.config/indexed-sessions/config.toml",
+			"[[index.sources]]",
+			"sync  = false",
+			"isess skill install",
+			"isess service install",
+			"Notes for Coding Agents",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected %q in `isess %s` output:\n%s", want, strings.Join(args, " "), out)
+			}
+		}
+	}
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

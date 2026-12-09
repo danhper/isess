@@ -14,21 +14,32 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newSkillCmd() *cobra.Command {
+func newSkillCmd(flags *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skill",
 		Short: "Install, inspect, or uninstall the isess agent skill (SKILL.md)",
 	}
 	cmd.AddCommand(
-		newSkillInstallCmd(),
-		newSkillUninstallCmd(),
-		newSkillStatusCmd(),
+		newSkillInstallCmd(flags),
+		newSkillUninstallCmd(flags),
+		newSkillStatusCmd(flags),
 		newSkillPrintCmd(),
 	)
 	return cmd
 }
 
-func newSkillInstallCmd() *cobra.Command {
+func skillManagerFromFlags(flags *appFlags) (*skill.Manager, error) {
+	if flags != nil {
+		cfg, err := flags.loadConfig()
+		if err != nil {
+			return nil, err
+		}
+		return skill.ManagerForConfig(cfg)
+	}
+	return skill.DefaultManager()
+}
+
+func newSkillInstallCmd(flags *appFlags) *cobra.Command {
 	var agents []string
 	var all, asJSON bool
 
@@ -36,18 +47,18 @@ func newSkillInstallCmd() *cobra.Command {
 		Use:   "install [agents...]",
 		Short: "Install or update the isess SKILL.md for selected coding agents",
 		Long: "Install or update the embedded isess SKILL.md for coding agents\n" +
-			"(claude, codex, cursor, antigravity).\n\n" +
+			"(claude, codex, cursor, antigravity, or <agent>/<account>).\n\n" +
 			"When run interactively without --agent or --all, prompts to select\n" +
 			"which agents to install the skill for.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mgr, err := skill.DefaultManager()
+			mgr, err := skillManagerFromFlags(flags)
 			if err != nil {
 				return err
 			}
 			return runSkillInstall(cmd, mgr, append(agents, args...), all, asJSON)
 		},
 	}
-	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "agents to install for (claude, codex, cursor, antigravity, or all)")
+	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "agents to install for (claude, codex, cursor, antigravity, <agent>/<account>, or all)")
 	cmd.Flags().BoolVar(&all, "all", false, "install for all supported agents")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -113,7 +124,7 @@ func runSkillInstall(cmd *cobra.Command, mgr *skill.Manager, requested []string,
 	return printSkillActionResults(out, results)
 }
 
-func newSkillUninstallCmd() *cobra.Command {
+func newSkillUninstallCmd(flags *appFlags) *cobra.Command {
 	var agents []string
 	var all, asJSON bool
 
@@ -121,14 +132,14 @@ func newSkillUninstallCmd() *cobra.Command {
 		Use:   "uninstall [agents...]",
 		Short: "Remove the isess SKILL.md from selected coding agents",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mgr, err := skill.DefaultManager()
+			mgr, err := skillManagerFromFlags(flags)
 			if err != nil {
 				return err
 			}
 			return runSkillUninstall(cmd, mgr, append(agents, args...), all, asJSON)
 		},
 	}
-	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "agents to uninstall from (claude, codex, cursor, antigravity, or all)")
+	cmd.Flags().StringSliceVarP(&agents, "agent", "a", nil, "agents to uninstall from (claude, codex, cursor, antigravity, <agent>/<account>, or all)")
 	cmd.Flags().BoolVar(&all, "all", false, "uninstall from all supported agents")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -200,14 +211,14 @@ func runSkillUninstall(cmd *cobra.Command, mgr *skill.Manager, requested []strin
 	return printSkillActionResults(out, results)
 }
 
-func newSkillStatusCmd() *cobra.Command {
+func newSkillStatusCmd(flags *appFlags) *cobra.Command {
 	var asJSON bool
 
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show isess skill installation status for each supported agent",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			mgr, err := skill.DefaultManager()
+			mgr, err := skillManagerFromFlags(flags)
 			if err != nil {
 				return err
 			}

@@ -17,9 +17,6 @@ import (
 	"github.com/danhper/indexed-sessions/internal/model"
 	"github.com/danhper/indexed-sessions/internal/skill"
 	"github.com/danhper/indexed-sessions/internal/store"
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/cursorcli"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
 	"github.com/spf13/cobra"
 )
 
@@ -30,6 +27,11 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize isess config file and machine identity",
+		Long: "Initialize ~/.config/indexed-sessions/config.toml (or $ISESS_CONFIG) with a\n" +
+			"machine identity and optional sync folder.\n\n" +
+			"For multiple accounts/subscriptions (e.g. ~/.claude and ~/.claude.personal),\n" +
+			"add [[index.sources]] entries to config.toml. Run `isess setup` for the full\n" +
+			"configuration reference and agent setup checklist.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfgPath := flags.configPath
 			if cfgPath == "" {
@@ -97,7 +99,7 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 }
 
 func newIndexCmd(flags *appFlags) *cobra.Command {
-	var agents []string
+	var agents, accounts []string
 	var full, asJSON bool
 	var sinceStr string
 
@@ -126,9 +128,10 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 			defer st.Close()
 
 			rep, err := indexer.Run(cmd.Context(), cfg, st, indexer.Options{
-				Agents: agents,
-				Full:   full,
-				Since:  since,
+				Agents:   agents,
+				Accounts: accounts,
+				Full:     full,
+				Since:    since,
 			})
 			if err != nil {
 				return err
@@ -149,6 +152,12 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 					fmt.Fprintf(out, "  %-12s %d\n", k, rep.ByAgent[k])
 				}
 			}
+			if len(rep.ByAccount) > 0 {
+				fmt.Fprintln(out, "By account:")
+				for _, k := range sortedKeys(rep.ByAccount) {
+					fmt.Fprintf(out, "  %-12s %d\n", k, rep.ByAccount[k])
+				}
+			}
 			for i, e := range rep.Errors {
 				if i >= 10 {
 					fmt.Fprintf(out, "  ... and %d more errors (use --json to inspect all)\n", len(rep.Errors)-10)
@@ -160,6 +169,7 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&agents, "agent", nil, "limit to specific agents (claude, codex, cursor, antigravity)")
+	cmd.Flags().StringSliceVar(&accounts, "account", nil, "limit to specific named accounts (e.g. work, personal)")
 	cmd.Flags().BoolVar(&full, "full", false, "ignore ingest cursors and re-index all sessions")
 	cmd.Flags().StringVar(&sinceStr, "since", "", "only index sessions modified since (e.g. 7d, 24h, 2026-12-01)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON report")
@@ -250,7 +260,7 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 }
 
 func newSearchCmd(flags *appFlags) *cobra.Command {
-	var agent, repo, workspace, machine, role, sinceStr, untilStr string
+	var agent, account, repo, workspace, machine, role, sinceStr, untilStr string
 	var limit int
 	var here, asJSON, asFZF, refresh bool
 
@@ -292,6 +302,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			hits, err := st.Search(cmd.Context(), store.SearchQuery{
 				Query:     query,
 				Agent:     agent,
+				Account:   account,
 				Repo:      resolvedRepo,
 				Workspace: workspace,
 				Machine:   machine,
@@ -312,7 +323,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				for _, h := range hits {
 					fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\t%s\n",
 						h.Session.ID,
-						shortAgent(h.Session.Agent),
+						formatAgentLabel(h.Session.Agent, h.Session.Account),
 						formatTimestamp(h.Session.UpdatedAt),
 						sanitizeFZF(h.Session.RepoName),
 						sanitizeFZF(h.Session.Title),
@@ -335,7 +346,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 					repoLabel = h.Session.WorkspacePath
 				}
 				fmt.Fprintf(out, "[%s] %s  %s  (%s)  %s  [%d hits]\n",
-					shortAgent(h.Session.Agent),
+					formatAgentLabel(h.Session.Agent, h.Session.Account),
 					shortID(h.Session.ID),
 					formatTimestamp(h.Session.UpdatedAt),
 					repoLabel,
@@ -350,6 +361,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
+	cmd.Flags().StringVar(&account, "account", "", "filter by named account (e.g. work, personal)")
 	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
 	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
@@ -365,7 +377,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 }
 
 func newListCmd(flags *appFlags) *cobra.Command {
-	var agent, repo, workspace, machine, sinceStr, untilStr string
+	var agent, account, repo, workspace, machine, sinceStr, untilStr string
 	var limit int
 	var here, includeEmpty, asJSON, asFZF bool
 
@@ -402,6 +414,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			}
 			sessions, err := st.ListSessions(cmd.Context(), store.ListQuery{
 				Agent:       agent,
+				Account:     account,
 				Repo:        resolvedRepo,
 				Workspace:   workspace,
 				Machine:     machine,
@@ -422,7 +435,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				for _, s := range sessions {
 					fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n",
 						s.ID,
-						shortAgent(s.Agent),
+						formatAgentLabel(s.Agent, s.Account),
 						formatTimestamp(s.UpdatedAt),
 						sanitizeFZF(s.RepoName),
 						sanitizeFZF(s.Title),
@@ -431,7 +444,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			if len(sessions) == 0 {
-				if agent != "" || resolvedRepo != "" || workspace != "" || machine != "" || !since.IsZero() || !until.IsZero() {
+				if agent != "" || account != "" || resolvedRepo != "" || workspace != "" || machine != "" || !since.IsZero() || !until.IsZero() {
 					fmt.Fprintln(out, "No matching sessions.")
 				} else {
 					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
@@ -453,13 +466,14 @@ func newListCmd(flags *appFlags) *cobra.Command {
 					repoLabel = repoLabel[:25] + "..."
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
-					shortID(s.ID), shortAgent(s.Agent), formatTimestamp(s.UpdatedAt),
+					shortID(s.ID), formatAgentLabel(s.Agent, s.Account), formatTimestamp(s.UpdatedAt),
 					repoLabel, s.MessageCount, title)
 			}
 			return tw.Flush()
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
+	cmd.Flags().StringVar(&account, "account", "", "filter by named account (e.g. work, personal)")
 	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
 	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
@@ -519,6 +533,9 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 				fmt.Fprintf(out, "# %s\n\n", nonEmpty(s.Title, s.ID))
 				fmt.Fprintf(out, "- **ID:** `%s`\n", s.ID)
 				fmt.Fprintf(out, "- **Agent:** %s\n", s.Agent)
+				if s.Account != "" {
+					fmt.Fprintf(out, "- **Account:** %s\n", s.Account)
+				}
 				fmt.Fprintf(out, "- **Machine:** %s\n", nonEmpty(s.MachineName, s.MachineID))
 				if s.RepoName != "" {
 					fmt.Fprintf(out, "- **Repo:** %s\n", s.RepoName)
@@ -550,9 +567,13 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 
+			agentDisplay := s.Agent
+			if s.Account != "" {
+				agentDisplay = fmt.Sprintf("%s (%s)", s.Agent, s.Account)
+			}
 			fmt.Fprintf(out, "Session:   %s\n", s.ID)
 			fmt.Fprintf(out, "Title:     %s\n", nonEmpty(s.Title, "(untitled)"))
-			fmt.Fprintf(out, "Agent:     %s  |  Model: %s  |  Machine: %s\n", s.Agent, nonEmpty(s.Model, "-"), nonEmpty(s.MachineName, s.MachineID))
+			fmt.Fprintf(out, "Agent:     %s  |  Model: %s  |  Machine: %s\n", agentDisplay, nonEmpty(s.Model, "-"), nonEmpty(s.MachineName, s.MachineID))
 			fmt.Fprintf(out, "Repo:      %s  (%s)\n", nonEmpty(s.RepoName, "-"), nonEmpty(s.WorkspacePath, "-"))
 			fmt.Fprintf(out, "Updated:   %s  |  Messages: %d  |  Tokens: %d in / %d out\n",
 				formatTimestamp(s.UpdatedAt), s.MessageCount, s.InputTokens, s.OutputTokens)
@@ -616,20 +637,25 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			}
 			svcStatus, _ := daemon.ServiceStatus()
 			var skillStatuses []skill.TargetStatus
-			if mgr, merr := skill.DefaultManager(); merr == nil {
+			if mgr, merr := skill.ManagerForConfig(cfg); merr == nil {
 				skillStatuses = mgr.Status()
 			}
 
-			detected := detectAgentPaths(cfg)
+			detectedSources := detectAgentSources(cfg)
+			detectedMap := make(map[string][]string, len(detectedSources))
+			for _, ds := range detectedSources {
+				detectedMap[ds.Label] = append(detectedMap[ds.Label], ds.Paths...)
+			}
 			payload := map[string]any{
-				"machine_id":   cfg.MachineID,
-				"machine_name": cfg.MachineName,
-				"db_path":      cfg.DBPath,
-				"sync":         cfg.Sync,
-				"service":      svcStatus,
-				"skills":       skillStatuses,
-				"stats":        stats,
-				"detected":     detected,
+				"machine_id":       cfg.MachineID,
+				"machine_name":     cfg.MachineName,
+				"db_path":          cfg.DBPath,
+				"sync":             cfg.Sync,
+				"service":          svcStatus,
+				"skills":           skillStatuses,
+				"stats":            stats,
+				"detected":         detectedMap,
+				"detected_sources": detectedSources,
 			}
 
 			out := ensureStdout(cmd)
@@ -645,6 +671,12 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				keys := sortedKeys(stats.ByAgent)
 				for _, k := range keys {
 					fmt.Fprintf(out, "  %-14s %d\n", k, stats.ByAgent[k])
+				}
+			}
+			if len(stats.ByAccount) > 0 {
+				fmt.Fprintln(out, "By account:")
+				for _, k := range sortedKeys(stats.ByAccount) {
+					fmt.Fprintf(out, "  %-14s %d\n", k, stats.ByAccount[k])
 				}
 			}
 			if len(stats.ByMachine) > 0 {
@@ -664,12 +696,15 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				fmt.Fprintf(out, "Skills:    %s\n", formatSkillStatusSummary(skillStatuses))
 			}
 			fmt.Fprintln(out, "Detected local agent sources:")
-			for _, name := range []string{"claude_code", "codex", "cursor_ide", "cursor_cli", "antigravity"} {
-				paths := detected[name]
-				if len(paths) == 0 {
-					fmt.Fprintf(out, "  %-14s (none)\n", name)
+			for _, ds := range detectedSources {
+				syncTag := ""
+				if !ds.SyncEnabled {
+					syncTag = " [local-only]"
+				}
+				if len(ds.Paths) == 0 {
+					fmt.Fprintf(out, "  %-22s (none)%s\n", ds.Label, syncTag)
 				} else {
-					fmt.Fprintf(out, "  %-14s %s\n", name, strings.Join(paths, ", "))
+					fmt.Fprintf(out, "  %-22s %s%s\n", ds.Label, strings.Join(ds.Paths, ", "), syncTag)
 				}
 			}
 			return nil
@@ -744,55 +779,30 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 	return svc
 }
 
-func detectAgentPaths(cfg config.Config) map[string][]string {
-	home, _ := os.UserHomeDir()
-	res := map[string][]string{}
-	check := func(key, p string) {
-		if p == "" {
-			return
-		}
-		if _, err := os.Stat(p); err == nil {
-			res[key] = append(res[key], p)
-		}
-	}
+type detectedSource struct {
+	Label       string   `json:"label"`
+	Agent       string   `json:"agent"`
+	Account     string   `json:"account,omitempty"`
+	SyncEnabled bool     `json:"sync_enabled"`
+	Paths       []string `json:"paths"`
+}
 
-	if cfg.Index.ClaudeProjectsDir != "" {
-		check("claude_code", cfg.Index.ClaudeProjectsDir)
-	} else if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
-		check("claude_code", filepath.Join(env, "projects"))
-	} else if home != "" {
-		check("claude_code", filepath.Join(home, ".claude", "projects"))
+func detectAgentSources(cfg config.Config) []detectedSource {
+	sources, err := config.ResolveSources(cfg)
+	if err != nil {
+		return nil
 	}
-
-	if cfg.Index.CodexHomeDir != "" {
-		check("codex", filepath.Join(cfg.Index.CodexHomeDir, "sessions"))
-	} else if env := os.Getenv("CODEX_HOME"); env != "" {
-		check("codex", filepath.Join(env, "sessions"))
-	} else if home != "" {
-		check("codex", filepath.Join(home, ".codex", "sessions"))
+	out := make([]detectedSource, 0, len(sources))
+	for _, src := range sources {
+		out = append(out, detectedSource{
+			Label:       src.DisplayLabel(),
+			Agent:       string(src.Agent),
+			Account:     src.Account,
+			SyncEnabled: src.SyncEnabled,
+			Paths:       src.DetectedPaths(),
+		})
 	}
-
-	if len(cfg.Index.CursorStorePaths) > 0 {
-		for _, p := range cfg.Index.CursorStorePaths {
-			check("cursor_ide", p)
-		}
-	} else {
-		check("cursor_ide", cursortranscript.DefaultStorePath())
-	}
-	if cfg.Index.CursorProjectsDir != "" {
-		check("cursor_cli", cfg.Index.CursorProjectsDir)
-	} else {
-		check("cursor_cli", cursorcli.DefaultProjectsDir())
-	}
-
-	agyRoots := cfg.Index.AntigravityRoots
-	if len(agyRoots) == 0 {
-		agyRoots = agytranscript.DefaultRoots()
-	}
-	for _, r := range agyRoots {
-		check("antigravity", r)
-	}
-	return res
+	return out
 }
 
 func sortedKeys(m map[string]int) []string {

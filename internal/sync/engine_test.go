@@ -146,3 +146,67 @@ func TestMultiMachineSyncAndCompaction(t *testing.T) {
 		t.Fatalf("C idempotent re-pull: rep=%+v err=%v", rep, err)
 	}
 }
+
+func TestSyncPreservesAccountAndSkipsNoSync(t *testing.T) {
+	ctx := context.Background()
+	sharedDir := filepath.Join(t.TempDir(), "sync-folder")
+	remote, err := folder.New(sharedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	storeA, err := store.Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeA.Close()
+	storeB, err := store.Open(filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+
+	engA, err := isync.NewEngine(storeA, remote, isync.EngineConfig{MachineID: "mach-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engB, err := isync.NewEngine(storeB, remote, isync.EngineConfig{MachineID: "mach-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC).UnixMilli()
+	personal := makeBundle("claude_code:pers-1", "claude_code", "pers-1", "mach-a", "Personal chat", "hobby-token", t1)
+	personal.Session.Account = "personal"
+	personal.Session.ContentHash = model.ComputeHash(personal)
+
+	workLocalOnly := makeBundle("claude_code:work-1", "claude_code", "work-1", "mach-a", "Secret work chat", "work-secret-token", t1+1000)
+	workLocalOnly.Session.Account = "work"
+	workLocalOnly.Session.NoSync = true
+	workLocalOnly.Session.ContentHash = model.ComputeHash(workLocalOnly)
+
+	if _, err := storeA.UpsertSession(ctx, personal, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeA.UpsertSession(ctx, workLocalOnly, true, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if rep, err := engA.Push(ctx); err != nil || rep.SessionsPushed != 1 {
+		t.Fatalf("expected only 1 synced session pushed, got rep=%+v err=%v", rep, err)
+	}
+	if rep, err := engB.Pull(ctx); err != nil || rep.SessionsUpdated != 1 {
+		t.Fatalf("expected 1 pulled session on B, got rep=%+v err=%v", rep, err)
+	}
+
+	got, err := storeB.GetSessionBundle(ctx, "pers-1")
+	if err != nil {
+		t.Fatalf("B GetSessionBundle(pers-1): %v", err)
+	}
+	if got.Session.Account != "personal" {
+		t.Fatalf("expected synced account=personal, got %q", got.Session.Account)
+	}
+	if _, err := storeB.GetSessionBundle(ctx, "work-1"); err == nil {
+		t.Fatalf("expected local-only work-1 not to be synced to B")
+	}
+}
