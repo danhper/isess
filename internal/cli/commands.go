@@ -14,6 +14,8 @@ import (
 	"github.com/danhper/indexed-sessions/internal/config"
 	"github.com/danhper/indexed-sessions/internal/daemon"
 	"github.com/danhper/indexed-sessions/internal/indexer"
+	"github.com/danhper/indexed-sessions/internal/model"
+	"github.com/danhper/indexed-sessions/internal/skill"
 	"github.com/danhper/indexed-sessions/internal/store"
 	"github.com/danhper/indexed-sessions/sessions/agytranscript"
 	"github.com/danhper/indexed-sessions/sessions/cursorcli"
@@ -250,7 +252,7 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 func newSearchCmd(flags *appFlags) *cobra.Command {
 	var agent, repo, workspace, machine, role, sinceStr, untilStr string
 	var limit int
-	var asJSON, asFZF, refresh bool
+	var here, asJSON, asFZF, refresh bool
 
 	cmd := &cobra.Command{
 		Use:   "search <query>",
@@ -258,6 +260,10 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := flags.loadConfig()
+			if err != nil {
+				return err
+			}
+			resolvedRepo, err := resolveRepoFilter(repo, here)
 			if err != nil {
 				return err
 			}
@@ -286,7 +292,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			hits, err := st.Search(cmd.Context(), store.SearchQuery{
 				Query:     query,
 				Agent:     agent,
-				Repo:      repo,
+				Repo:      resolvedRepo,
 				Workspace: workspace,
 				Machine:   machine,
 				Role:      role,
@@ -344,6 +350,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
+	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
 	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
 	cmd.Flags().StringVar(&machine, "machine", "", "filter by machine name or id")
@@ -360,7 +367,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 func newListCmd(flags *appFlags) *cobra.Command {
 	var agent, repo, workspace, machine, sinceStr, untilStr string
 	var limit int
-	var asJSON, asFZF bool
+	var here, includeEmpty, asJSON, asFZF bool
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -368,6 +375,10 @@ func newListCmd(flags *appFlags) *cobra.Command {
 		Short:   "List recent indexed sessions",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := flags.loadConfig()
+			if err != nil {
+				return err
+			}
+			resolvedRepo, err := resolveRepoFilter(repo, here)
 			if err != nil {
 				return err
 			}
@@ -385,14 +396,19 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			}
 			defer st.Close()
 
+			minMsgs := 1
+			if includeEmpty {
+				minMsgs = 0
+			}
 			sessions, err := st.ListSessions(cmd.Context(), store.ListQuery{
-				Agent:     agent,
-				Repo:      repo,
-				Workspace: workspace,
-				Machine:   machine,
-				Since:     since,
-				Until:     until,
-				Limit:     limit,
+				Agent:       agent,
+				Repo:        resolvedRepo,
+				Workspace:   workspace,
+				Machine:     machine,
+				Since:       since,
+				Until:       until,
+				MinMessages: minMsgs,
+				Limit:       limit,
 			})
 			if err != nil {
 				return err
@@ -415,7 +431,11 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			if len(sessions) == 0 {
-				fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
+				if agent != "" || resolvedRepo != "" || workspace != "" || machine != "" || !since.IsZero() || !until.IsZero() {
+					fmt.Fprintln(out, "No matching sessions.")
+				} else {
+					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
+				}
 				return nil
 			}
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -440,12 +460,14 @@ func newListCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
+	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
 	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
 	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
 	cmd.Flags().StringVar(&machine, "machine", "", "filter by machine name or id")
 	cmd.Flags().StringVar(&sinceStr, "since", "", "sessions updated since (e.g. 7d, 24h, 2026-12-01)")
 	cmd.Flags().StringVar(&untilStr, "until", "", "sessions updated before")
 	cmd.Flags().IntVarP(&limit, "limit", "n", 30, "maximum sessions to show")
+	cmd.Flags().BoolVar(&includeEmpty, "include-empty", false, "include sessions with 0 messages")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	cmd.Flags().BoolVar(&asFZF, "fzf", false, "tab-delimited output for fzf")
 	return cmd
@@ -453,12 +475,19 @@ func newListCmd(flags *appFlags) *cobra.Command {
 
 func newShowCmd(flags *appFlags) *cobra.Command {
 	var includeTools, includeThinking, asJSON, asMarkdown bool
+	var roles []string
+	var fromSeq, toSeq, head, tail int
 
 	cmd := &cobra.Command{
 		Use:   "show <session-id>",
 		Short: "Display a session transcript by ID or unique prefix",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := buildShowFilterOpts(roles, includeTools, includeThinking, asJSON, fromSeq, toSeq, head, tail)
+			if err != nil {
+				return err
+			}
+
 			cfg, err := flags.loadConfig()
 			if err != nil {
 				return err
@@ -473,12 +502,19 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+
+			shown, totalEligible := filterShowMessages(b.Messages, opts)
 			out := ensureStdout(cmd)
 			if asJSON {
-				return writeJSON(out, b)
+				copyBundle := *b
+				copyBundle.Messages = shown
+				return writeJSON(out, &copyBundle)
 			}
 
 			s := b.Session
+			sliced := opts.fromSeq > 0 || opts.toSeq > 0 || opts.head > 0 || opts.tail > 0 || len(opts.roles) > 0
+			rangeSummary := formatShownSummary(shown, totalEligible, len(b.Messages), sliced)
+
 			if asMarkdown {
 				fmt.Fprintf(out, "# %s\n\n", nonEmpty(s.Title, s.ID))
 				fmt.Fprintf(out, "- **ID:** `%s`\n", s.ID)
@@ -493,17 +529,20 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 				if s.Model != "" {
 					fmt.Fprintf(out, "- **Model:** `%s`\n", s.Model)
 				}
-				fmt.Fprintf(out, "- **Updated:** %s\n\n---\n\n", formatTimestamp(s.UpdatedAt))
-				for _, m := range b.Messages {
-					if m.Role == "tool" && !includeTools {
-						continue
-					}
-					fmt.Fprintf(out, "### %s\n\n", strings.ToUpper(m.Role))
-					if includeThinking && m.Thinking != "" {
+				fmt.Fprintf(out, "- **Updated:** %s\n", formatTimestamp(s.UpdatedAt))
+				if rangeSummary != "" {
+					fmt.Fprintf(out, "- **Shown:** %s\n", rangeSummary)
+				}
+				fmt.Fprint(out, "\n---\n\n")
+				for _, m := range shown {
+					fmt.Fprintf(out, "### %s (#%d)\n\n", strings.ToUpper(m.Role), m.Seq)
+					if opts.includeThinking && m.Thinking != "" {
 						fmt.Fprintf(out, "<details><summary>Thinking</summary>\n\n%s\n\n</details>\n\n", m.Thinking)
 					}
 					if m.Role == "tool" {
-						fmt.Fprintf(out, "`%s`\n\n", m.ToolSummary)
+						if m.ToolSummary != "" {
+							fmt.Fprintf(out, "`%s`\n\n", m.ToolSummary)
+						}
 					} else if m.Content != "" {
 						fmt.Fprintf(out, "%s\n\n", m.Content)
 					}
@@ -517,22 +556,24 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			fmt.Fprintf(out, "Repo:      %s  (%s)\n", nonEmpty(s.RepoName, "-"), nonEmpty(s.WorkspacePath, "-"))
 			fmt.Fprintf(out, "Updated:   %s  |  Messages: %d  |  Tokens: %d in / %d out\n",
 				formatTimestamp(s.UpdatedAt), s.MessageCount, s.InputTokens, s.OutputTokens)
+			if rangeSummary != "" {
+				fmt.Fprintf(out, "Shown:     %s\n", rangeSummary)
+			}
 			fmt.Fprintln(out, strings.Repeat("─", 72))
 
-			for _, m := range b.Messages {
-				if m.Role == "tool" && !includeTools {
-					continue
-				}
+			for _, m := range shown {
 				ts := ""
 				if m.Timestamp > 0 {
 					ts = " " + formatTimestamp(m.Timestamp)
 				}
-				fmt.Fprintf(out, "\n[%s%s]\n", strings.ToUpper(m.Role), ts)
-				if includeThinking && m.Thinking != "" {
+				fmt.Fprintf(out, "\n[#%d %s%s]\n", m.Seq, strings.ToUpper(m.Role), ts)
+				if opts.includeThinking && m.Thinking != "" {
 					fmt.Fprintf(out, "(thinking)\n%s\n", m.Thinking)
 				}
 				if m.Role == "tool" {
-					fmt.Fprintf(out, "%s\n", m.ToolSummary)
+					if m.ToolSummary != "" {
+						fmt.Fprintf(out, "%s\n", m.ToolSummary)
+					}
 				} else if m.Content != "" {
 					fmt.Fprintf(out, "%s\n", m.Content)
 				}
@@ -542,6 +583,11 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&includeTools, "tools", false, "include tool call summaries")
 	cmd.Flags().BoolVar(&includeThinking, "thinking", false, "include model thinking blocks")
+	cmd.Flags().StringSliceVar(&roles, "role", nil, "filter by message role (user, assistant, tool, system)")
+	cmd.Flags().IntVar(&fromSeq, "from", 0, "show messages with sequence number >= N")
+	cmd.Flags().IntVar(&toSeq, "to", 0, "show messages with sequence number <= N")
+	cmd.Flags().IntVar(&head, "head", 0, "show only the first N displayed messages")
+	cmd.Flags().IntVar(&tail, "tail", 0, "show only the last N displayed messages")
 	cmd.Flags().BoolVar(&asMarkdown, "markdown", false, "render as Markdown")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON bundle")
 	return cmd
@@ -569,6 +615,10 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				return err
 			}
 			svcStatus, _ := daemon.ServiceStatus()
+			var skillStatuses []skill.TargetStatus
+			if mgr, merr := skill.DefaultManager(); merr == nil {
+				skillStatuses = mgr.Status()
+			}
 
 			detected := detectAgentPaths(cfg)
 			payload := map[string]any{
@@ -577,6 +627,7 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				"db_path":      cfg.DBPath,
 				"sync":         cfg.Sync,
 				"service":      svcStatus,
+				"skills":       skillStatuses,
 				"stats":        stats,
 				"detected":     detected,
 			}
@@ -609,6 +660,9 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				fmt.Fprintln(out, "Sync:      disabled")
 			}
 			fmt.Fprintf(out, "Service:   %s\n", svcStatus)
+			if len(skillStatuses) > 0 {
+				fmt.Fprintf(out, "Skills:    %s\n", formatSkillStatusSummary(skillStatuses))
+			}
 			fmt.Fprintln(out, "Detected local agent sources:")
 			for _, name := range []string{"claude_code", "codex", "cursor_ide", "cursor_cli", "antigravity"} {
 				paths := detected[name]
@@ -755,6 +809,132 @@ func nonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func resolveRepoFilter(repo string, here bool) (string, error) {
+	if !here {
+		return repo, nil
+	}
+	if strings.TrimSpace(repo) != "" {
+		return "", fmt.Errorf("cannot combine --here and --repo")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("resolving working directory: %w", err)
+	}
+	derived := model.DeriveRepoName(cwd)
+	if derived == "" {
+		return "", fmt.Errorf("could not derive repository name from %s", cwd)
+	}
+	return derived, nil
+}
+
+type showFilterOpts struct {
+	roles           map[string]bool
+	includeTools    bool
+	includeThinking bool
+	asJSON          bool
+	fromSeq         int
+	toSeq           int
+	head            int
+	tail            int
+}
+
+func buildShowFilterOpts(roles []string, includeTools, includeThinking, asJSON bool, fromSeq, toSeq, head, tail int) (showFilterOpts, error) {
+	if fromSeq < 0 || toSeq < 0 {
+		return showFilterOpts{}, fmt.Errorf("--from and --to must be non-negative")
+	}
+	if fromSeq > 0 && toSeq > 0 && fromSeq > toSeq {
+		return showFilterOpts{}, fmt.Errorf("--from (%d) cannot be greater than --to (%d)", fromSeq, toSeq)
+	}
+	if head < 0 || tail < 0 {
+		return showFilterOpts{}, fmt.Errorf("--head and --tail must be non-negative")
+	}
+	if head > 0 && tail > 0 {
+		return showFilterOpts{}, fmt.Errorf("cannot combine --head and --tail")
+	}
+
+	opts := showFilterOpts{
+		includeTools:    includeTools,
+		includeThinking: includeThinking,
+		asJSON:          asJSON,
+		fromSeq:         fromSeq,
+		toSeq:           toSeq,
+		head:            head,
+		tail:            tail,
+	}
+
+	if len(roles) > 0 {
+		roleSet := make(map[string]bool, len(roles))
+		for _, r := range roles {
+			for _, part := range strings.Split(r, ",") {
+				key := strings.ToLower(strings.TrimSpace(part))
+				if key == "" {
+					continue
+				}
+				switch key {
+				case "user", "assistant", "tool", "system":
+					roleSet[key] = true
+				default:
+					return showFilterOpts{}, fmt.Errorf("unknown role %q (supported: user, assistant, tool, system)", part)
+				}
+			}
+		}
+		if len(roleSet) > 0 {
+			opts.roles = roleSet
+			if roleSet["tool"] {
+				opts.includeTools = true
+			}
+		}
+	}
+	return opts, nil
+}
+
+func filterShowMessages(msgs []model.Message, opts showFilterOpts) ([]model.Message, int) {
+	filtered := make([]model.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if opts.fromSeq > 0 && m.Seq < opts.fromSeq {
+			continue
+		}
+		if opts.toSeq > 0 && m.Seq > opts.toSeq {
+			continue
+		}
+		if len(opts.roles) > 0 && !opts.roles[m.Role] {
+			continue
+		}
+		if !opts.asJSON && !isMessageVisible(m, opts.includeTools, opts.includeThinking) {
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	total := len(filtered)
+	if opts.head > 0 && len(filtered) > opts.head {
+		filtered = filtered[:opts.head]
+	} else if opts.tail > 0 && len(filtered) > opts.tail {
+		filtered = filtered[len(filtered)-opts.tail:]
+	}
+	return filtered, total
+}
+
+func isMessageVisible(m model.Message, includeTools, includeThinking bool) bool {
+	if m.Role == "tool" {
+		if !includeTools {
+			return false
+		}
+		return strings.TrimSpace(m.ToolSummary) != "" || (includeThinking && strings.TrimSpace(m.Thinking) != "")
+	}
+	return strings.TrimSpace(m.Content) != "" || (includeThinking && strings.TrimSpace(m.Thinking) != "")
+}
+
+func formatShownSummary(shown []model.Message, totalEligible, totalAll int, sliced bool) string {
+	if !sliced && len(shown) == totalAll {
+		return ""
+	}
+	if len(shown) == 0 {
+		return fmt.Sprintf("0 of %d matching messages (%d total)", totalEligible, totalAll)
+	}
+	return fmt.Sprintf("%d of %d matching messages (seq %d..%d, %d total)",
+		len(shown), totalEligible, shown[0].Seq, shown[len(shown)-1].Seq, totalAll)
 }
 
 // Keep context import used cleanly for future subcommands.

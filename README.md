@@ -16,15 +16,22 @@ go build -o isess ./cmd/isess
 # Inspect status and detected agent stores
 ./isess status
 
-# Full-text search across all machines
+# Full-text search across all machines (or --here for the current git repo)
 ./isess search "sqlite fts5" --agent claude --since 30d
+./isess search "sync" --here
 
 # Interactive fuzzy search with fzf
 ./isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview './isess show {1}'
 
-# Browse recent sessions and inspect one
-./isess list --repo indexed-sessions
-./isess show <id-or-prefix> --tools --thinking
+# Browse recent sessions and inspect one (with optional slicing/filtering)
+./isess list --here
+./isess show <id-or-prefix> --markdown --tail 20
+./isess show <id-or-prefix> --from 10 --to 30 --tools --thinking
+
+# Install the isess Agent Skill (SKILL.md) so coding agents know how to use isess
+./isess skill install            # interactive agent picker (or --agent claude,codex,cursor,agy / --all)
+./isess skill status
+./isess skill uninstall
 
 # Sync with other computers
 ./isess sync
