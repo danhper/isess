@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +16,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/daemon"
 	"github.com/danhper/indexed-sessions/internal/store"
 	isync "github.com/danhper/indexed-sessions/internal/sync"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/indexed-sessions/internal/sync/backend"
 	"github.com/spf13/cobra"
 )
 
@@ -52,6 +53,7 @@ func NewRootCmd() *cobra.Command {
 		newSetupCmd(flags),
 		newIndexCmd(flags),
 		newSyncCmd(flags),
+		newEncryptionCmd(flags),
 		newSearchCmd(flags),
 		newListCmd(flags),
 		newShowCmd(flags),
@@ -82,28 +84,8 @@ func acquireWriteLock(cfg config.Config) (*daemon.FileLock, error) {
 	return daemon.AcquireLock(filepath.Join(filepath.Dir(cfg.DBPath), "write.lock"), false)
 }
 
-func newSyncEngine(cfg config.Config, st *store.Store) (*isync.Engine, error) {
-	switch strings.ToLower(strings.TrimSpace(cfg.Sync.Backend)) {
-	case "":
-		return nil, fmt.Errorf("sync is not configured; run `isess init --sync-folder <dir>` or set [sync] in %s", configPathLabel(cfg))
-	case "folder":
-		remote, err := folder.New(cfg.Sync.FolderPath)
-		if err != nil {
-			return nil, err
-		}
-		return isync.NewEngine(st, remote, isync.EngineConfig{
-			MachineID:        cfg.MachineID,
-			IndexThinking:    cfg.Index.IndexThinking,
-			CompactThreshold: cfg.Sync.CompactThreshold,
-		})
-	default:
-		return nil, fmt.Errorf("unsupported sync backend %q (supported: folder)", cfg.Sync.Backend)
-	}
-}
-
-func configPathLabel(cfg config.Config) string {
-	_ = cfg
-	return config.DefaultConfigPath()
+func newSyncEngine(ctx context.Context, cfg config.Config, st *store.Store) (*isync.Engine, error) {
+	return backend.NewEngine(ctx, cfg, st)
 }
 
 func writeJSON(w io.Writer, v any) error {

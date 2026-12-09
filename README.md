@@ -33,13 +33,40 @@ go build -o isess ./cmd/isess
 ./isess skill status
 ./isess skill uninstall
 
-# Sync with other computers
+# Sync with other computers (optionally with age encryption at rest)
+./isess encryption init          # generate ~/.config/indexed-sessions/age.key (or --keychain / --identity-file)
+./isess encryption migrate       # encrypt existing plaintext synced files in-place
 ./isess sync
 
 # Run background auto-indexer + sync daemon (or install macOS launchd / Linux systemd user service)
 ./isess daemon
 ./isess service install
 ```
+
+## Sync Encryption (`age`)
+
+Synced session archives (`*.jsonl.gz.age`) can be client-side encrypted at rest using [`age`](https://age-encryption.org/) while keeping the local SQLite + FTS5 DB (`index.db`) unencrypted for fast local search. Both standard `age` keys (X25519 / hybrid) and SSH keys (`ssh-ed25519` / `ssh-rsa`) are supported:
+
+```toml
+[sync]
+backend     = "folder"
+folder_path = "~/Dropbox/misc/isess"
+
+[sync.encryption]
+method        = "age"
+identity_file = "~/.config/indexed-sessions/age.key" # mode 0600, kept outside sync folder
+# Or load from OS keychain / secret manager (works unattended in launchd/systemd):
+# identity_command = ["security", "find-generic-password", "-a", "isess", "-s", "isess-age-key", "-w"]
+# identity_command = ["secret-tool", "lookup", "service", "isess-age-key", "account", "isess"]
+# Optional explicit multi-recipient list (defaults to the identity's own public key):
+# recipients       = ["age1...", "ssh-ed25519 ..."]
+# recipients_file  = "~/.config/indexed-sessions/recipients.txt"
+```
+
+- Run `isess encryption init` (or `--keychain` to store in macOS Keychain / Linux Secret Service) to enable encryption, and `isess encryption migrate` to encrypt any existing plaintext `*.jsonl.gz` files across all machines in one step.
+- Run `isess encryption status`, `isess encryption pubkey`, `isess encryption export` (helpful when moving a keychain-stored key to another computer, e.g. `isess encryption export | ssh other-mac 'isess encryption init --keychain --import-stdin'`), and `isess encryption reencrypt --old-identity-file <old.key>` for inspection, backup, and key rotation.
+- Remote `format.json` records `"encryption": "age"` so unconfigured machines fail closed instead of accidentally pushing plaintext.
+- Passphrase-protected SSH keys cannot be decrypted non-interactively by `isess daemon` (`age` cannot decrypt via `ssh-agent`); use a dedicated `age` key file (`0600`) or `identity_command` (OS keychain).
 
 ## Multiple Accounts
 

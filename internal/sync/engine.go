@@ -21,9 +21,12 @@ import (
 )
 
 const (
-	formatKey      = "format.json"
 	machinesPrefix = "v1/machines"
 )
+
+type plaintextCounter interface {
+	CountPlaintextDataObjects(ctx context.Context) (int, error)
+}
 
 // Engine coordinates immutable-delta push, pull, and periodic compaction
 // between a local SQLite Store and a pluggable SyncStore.
@@ -33,13 +36,15 @@ type Engine struct {
 	machineID        string
 	indexThinking    bool
 	compactThreshold int
+	encryption       string
 }
 
 // EngineConfig configures an Engine.
 type EngineConfig struct {
 	MachineID        string
 	IndexThinking    bool
-	CompactThreshold int // default 25
+	CompactThreshold int    // default 25
+	Encryption       string // "" (none) or "age"
 }
 
 // NewEngine creates a sync Engine.
@@ -60,6 +65,7 @@ func NewEngine(local *store.Store, remote SyncStore, cfg EngineConfig) (*Engine,
 		machineID:        cfg.MachineID,
 		indexThinking:    cfg.IndexThinking,
 		compactThreshold: threshold,
+		encryption:       strings.ToLower(strings.TrimSpace(cfg.Encryption)),
 	}, nil
 }
 
@@ -105,6 +111,9 @@ func (e *Engine) Sync(ctx context.Context) (SyncReport, error) {
 // sessions modified since the last push, and triggers compaction if needed.
 func (e *Engine) Push(ctx context.Context) (PushReport, error) {
 	var rep PushReport
+	if err := e.verifyFormat(ctx, false); err != nil {
+		return rep, err
+	}
 	dirty, err := e.local.ListDirtyLocalSessions(ctx, e.machineID)
 	if err != nil {
 		return rep, err
@@ -113,9 +122,9 @@ func (e *Engine) Push(ctx context.Context) (PushReport, error) {
 		return rep, nil
 	}
 
-	// Ensure format marker exists (idempotent, cheap check).
-	if _, err := e.remote.Get(ctx, formatKey); errors.Is(err, ErrNotFound) {
-		_ = e.remote.Put(ctx, formatKey, []byte("{\"version\":1}\n"))
+	// Ensure format marker exists and matches our encryption mode.
+	if err := e.verifyFormat(ctx, true); err != nil {
+		return rep, err
 	}
 
 	payload, err := encodeBundlesGzip(dirty)
@@ -158,6 +167,9 @@ func (e *Engine) Push(ctx context.Context) (PushReport, error) {
 // compacted/delta files, and upserts newer sessions into the local SQLite store.
 func (e *Engine) Pull(ctx context.Context) (PullReport, error) {
 	var rep PullReport
+	if err := e.verifyFormat(ctx, false); err != nil {
+		return rep, err
+	}
 	objects, err := e.remote.List(ctx, machinesPrefix)
 	if err != nil {
 		return rep, fmt.Errorf("listing remote sync objects: %w", err)
@@ -253,6 +265,15 @@ func (e *Engine) Pull(ctx context.Context) (PullReport, error) {
 		}
 	}
 
+	if e.encryption != "" {
+		if pc, ok := e.remote.(plaintextCounter); ok {
+			if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil && n > 0 {
+				rep.Errors = append(rep.Errors,
+					fmt.Sprintf("found %d unencrypted .jsonl.gz object(s) in encrypted sync store; run `isess encryption migrate` to encrypt them", n))
+			}
+		}
+	}
+
 	return rep, nil
 }
 
@@ -260,6 +281,9 @@ func (e *Engine) Pull(ctx context.Context) (PullReport, error) {
 // into immutable monthly archives (compacted/<YYYY-MM>-<hash8>.jsonl.gz) and
 // removes superseded files.
 func (e *Engine) Compact(ctx context.Context) error {
+	if err := e.verifyFormat(ctx, false); err != nil {
+		return err
+	}
 	ownPrefix := fmt.Sprintf("%s/%s", machinesPrefix, e.machineID)
 	objects, err := e.remote.List(ctx, ownPrefix)
 	if err != nil {
@@ -469,6 +493,60 @@ func decodeBundlesGzip(data []byte) ([]*model.SessionBundle, error) {
 		}
 	}
 	return out, nil
+}
+
+func (e *Engine) verifyFormat(ctx context.Context, allowInit bool) error {
+	meta, exists, err := ReadFormatMeta(ctx, e.remote)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if e.encryption != "" {
+			if pc, ok := e.remote.(plaintextCounter); ok {
+				if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil && n > 0 {
+					return fmt.Errorf("remote sync store contains %d unencrypted .jsonl.gz object(s); run `isess encryption migrate` to encrypt existing synced objects", n)
+				}
+			}
+		}
+		if allowInit {
+			if err := WriteFormatMeta(ctx, e.remote, FormatMeta{
+				Version:    1,
+				Encryption: e.encryption,
+			}); err != nil {
+				return fmt.Errorf("writing %s: %w", FormatKey, err)
+			}
+		}
+		return nil
+	}
+
+	if meta.Encryption == e.encryption {
+		return nil
+	}
+	if meta.Encryption != "" && e.encryption == "" {
+		return fmt.Errorf("remote sync store requires %q encryption (see %s), but sync.encryption is not configured; configure [sync.encryption] in config.toml or run `isess setup`", meta.Encryption, FormatKey)
+	}
+	if meta.Encryption == "" && e.encryption != "" {
+		plainCount := 0
+		if pc, ok := e.remote.(plaintextCounter); ok {
+			if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil {
+				plainCount = n
+			}
+		}
+		if plainCount > 0 {
+			return fmt.Errorf("remote sync store is currently unencrypted (%d plaintext object(s)); run `isess encryption migrate` to encrypt existing synced objects and enable %q encryption", plainCount, e.encryption)
+		}
+		if allowInit {
+			if err := WriteFormatMeta(ctx, e.remote, FormatMeta{
+				Version:    1,
+				Encryption: e.encryption,
+			}); err != nil {
+				return fmt.Errorf("updating %s: %w", FormatKey, err)
+			}
+			return nil
+		}
+		return fmt.Errorf("remote sync store is marked unencrypted in %s; run `isess encryption migrate` to switch it to %q encryption", FormatKey, e.encryption)
+	}
+	return fmt.Errorf("remote sync store uses %q encryption, which does not match local config (%q)", meta.Encryption, e.encryption)
 }
 
 func randomHex(n int) string {

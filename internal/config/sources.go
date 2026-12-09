@@ -44,7 +44,47 @@ func (c *Config) validate() error {
 			return fmt.Errorf("index.sources[%d]: paths (or path) is required", i)
 		}
 	}
+	switch c.Sync.Encryption.Method {
+	case "", "age":
+	default:
+		return fmt.Errorf("sync.encryption.method: unsupported method %q (supported: age)", c.Sync.Encryption.Method)
+	}
+	if c.Sync.Encryption.IdentityFile != "" && c.Sync.FolderPath != "" {
+		if pathWithinDir(c.Sync.Encryption.IdentityFile, c.Sync.FolderPath) {
+			return fmt.Errorf("sync.encryption.identity_file (%s) must not be inside sync.folder_path (%s)",
+				c.Sync.Encryption.IdentityFile, c.Sync.FolderPath)
+		}
+	}
 	return nil
+}
+
+// PathWithinDir reports whether targetPath is equal to or inside dirPath.
+func PathWithinDir(targetPath, dirPath string) bool {
+	return pathWithinDir(targetPath, dirPath)
+}
+
+func pathWithinDir(targetPath, dirPath string) bool {
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dirPath)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
+		absTarget = resolved
+	} else if resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absTarget)); err == nil {
+		absTarget = filepath.Join(resolvedParent, filepath.Base(absTarget))
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // ResolvedSource describes one concrete local agent store after applying

@@ -16,7 +16,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/indexer"
 	"github.com/danhper/indexed-sessions/internal/store"
 	isync "github.com/danhper/indexed-sessions/internal/sync"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/indexed-sessions/internal/sync/backend"
 	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/fsnotify/fsnotify"
 )
@@ -77,18 +77,10 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	defer st.Close()
 
 	var syncEng *isync.Engine
-	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
-		remote, err := folder.New(cfg.Sync.FolderPath)
+	if cfg.Sync.Backend != "" {
+		syncEng, err = backend.NewEngine(ctx, cfg, st)
 		if err != nil {
-			return fmt.Errorf("opening sync folder: %w", err)
-		}
-		syncEng, err = isync.NewEngine(st, remote, isync.EngineConfig{
-			MachineID:        cfg.MachineID,
-			IndexThinking:    cfg.Index.IndexThinking,
-			CompactThreshold: cfg.Sync.CompactThreshold,
-		})
-		if err != nil {
-			return err
+			return fmt.Errorf("initializing sync engine: %w", err)
 		}
 	}
 
@@ -151,8 +143,12 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			watchCount++
 		}
 	}
-	logf("daemon started (machine=%s db=%s watched_roots=%d sync=%s)",
-		cfg.MachineName, cfg.DBPath, watchCount, cfg.Sync.Backend)
+	encLabel := cfg.Sync.Encryption.Method
+	if encLabel == "" {
+		encLabel = "none"
+	}
+	logf("daemon started (machine=%s db=%s watched_roots=%d sync=%s encryption=%s)",
+		cfg.MachineName, cfg.DBPath, watchCount, cfg.Sync.Backend, encLabel)
 
 	// Initial catch-up pass on startup.
 	runIndex()
@@ -212,7 +208,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 				}
 			}
 			if syncRoot != "" && strings.HasPrefix(filepath.Clean(ev.Name), syncRoot) {
-				if strings.HasSuffix(ev.Name, ".jsonl.gz") {
+				if strings.HasSuffix(ev.Name, ".jsonl.gz") || strings.HasSuffix(ev.Name, ".jsonl.gz.age") {
 					schedulePull()
 				}
 				continue

@@ -481,6 +481,7 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	answers := strings.Join([]string{
 		"my-mac",            // 1. Machine name
 		syncDir,             // 2. Sync folder
+		"",                  // 2b. Encrypt synced sessions with age? [y/N] -> N
 		"",                  // 3. Include claude (~/.claude)? [Y/n] -> Y
 		"",                  //    Account name [work] -> work
 		"n",                 //    Sync "claude/work"? -> n (local-only)
