@@ -38,8 +38,9 @@ func NewRootCmd() *cobra.Command {
 		Long: "Index, full-text search, and sync coding-agent sessions from Claude Code,\n" +
 			"Codex, Cursor (IDE + CLI), and Antigravity into a local SQLite + FTS5 DB.\n\n" +
 			"Config: ~/.config/indexed-sessions/config.toml ($ISESS_CONFIG)\n" +
-			"Run `isess setup` (or `isess help setup`) for complete setup, multi-account\n" +
-			"`[[index.sources]]`, sync, skill, and daemon instructions.",
+			"Run `isess setup` for an interactive walkthrough, or `isess setup --help`\n" +
+			"(`isess help setup`) for the complete setup, multi-account `[[index.sources]]`,\n" +
+			"sync, skill, and daemon guide.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -48,7 +49,7 @@ func NewRootCmd() *cobra.Command {
 
 	root.AddCommand(
 		newInitCmd(flags),
-		newSetupCmd(),
+		newSetupCmd(flags),
 		newIndexCmd(flags),
 		newSyncCmd(flags),
 		newSearchCmd(flags),
