@@ -11,6 +11,7 @@ import (
 
 	"github.com/danhper/indexed-sessions/internal/skill"
 	"github.com/danhper/indexed-sessions/skills"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -267,12 +268,23 @@ func promptSkillSelection(
 	heading string,
 	defaultLabel string,
 ) ([]skill.Target, bool, error) {
-	out := ensureStdout(cmd)
 	in := cmd.InOrStdin()
 	if in == nil {
 		in = os.Stdin
 	}
+	return promptSkillSelectionReader(ensureStdout(cmd), bufio.NewReader(in), mgr, choices, statuses, defaultIdx, heading, defaultLabel)
+}
 
+func promptSkillSelectionReader(
+	out io.Writer,
+	reader *bufio.Reader,
+	mgr *skill.Manager,
+	choices []skill.Target,
+	statuses []skill.TargetStatus,
+	defaultIdx []int,
+	heading string,
+	defaultLabel string,
+) ([]skill.Target, bool, error) {
 	fmt.Fprintln(out, heading)
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	for i, c := range choices {
@@ -297,7 +309,6 @@ func promptSkillSelection(
 		promptSuffix = fmt.Sprintf(`"all", "q" to cancel, or Enter for %s [%s]`, defaultLabel, strings.Join(defaultNums, ","))
 	}
 
-	reader := bufio.NewReader(in)
 	for {
 		fmt.Fprintf(out, "\nEnter numbers/names (%s): ", promptSuffix)
 		line, err := reader.ReadString('\n')
@@ -336,11 +347,7 @@ func isInteractiveInput(cmd *cobra.Command) bool {
 	if !ok {
 		return false
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
+	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())
 }
 
 func formatSkillStatusSummary(statuses []skill.TargetStatus) string {
