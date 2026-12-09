@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danhper/indexed-sessions/internal/config"
 	"github.com/danhper/indexed-sessions/internal/model"
 	"github.com/danhper/indexed-sessions/internal/skill"
 	"github.com/danhper/indexed-sessions/internal/store"
@@ -375,26 +376,35 @@ func TestCLIAccountFiltersAndDisplay(t *testing.T) {
 }
 
 func TestSetupAndHelpCommands(t *testing.T) {
-	run := func(args ...string) string {
-		t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("ISESS_CONFIG", filepath.Join(tmp, "config.toml"))
+	t.Setenv("ISESS_DATA_DIR", tmp)
+
+	run := func(args ...string) (string, error) {
 		cmd := NewRootCmd()
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
 		cmd.SetErr(&buf)
+		cmd.SetIn(strings.NewReader(""))
 		cmd.SetArgs(args)
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("args %v failed: %v", args, err)
-		}
-		return buf.String()
+		err := cmd.Execute()
+		return buf.String(), err
 	}
 
-	rootHelp := run("--help")
+	rootHelp, err := run("--help")
+	if err != nil {
+		t.Fatalf("--help: %v", err)
+	}
 	if !strings.Contains(rootHelp, "isess setup") || !strings.Contains(rootHelp, "[[index.sources]]") {
 		t.Fatalf("expected root --help to point to setup & [[index.sources]]:\n%s", rootHelp)
 	}
 
-	for _, args := range [][]string{{"setup"}, {"help", "setup"}} {
-		out := run(args...)
+	// Both `isess setup --help` and `isess help setup` print the complete guide.
+	for _, args := range [][]string{{"setup", "--help"}, {"help", "setup"}} {
+		out, err := run(args...)
+		if err != nil {
+			t.Fatalf("args %v failed: %v", args, err)
+		}
 		for _, want := range []string{
 			"~/.config/indexed-sessions/config.toml",
 			"[[index.sources]]",
@@ -407,6 +417,155 @@ func TestSetupAndHelpCommands(t *testing.T) {
 				t.Fatalf("expected %q in `isess %s` output:\n%s", want, strings.Join(args, " "), out)
 			}
 		}
+	}
+
+	// Non-interactive `isess setup` should return an error pointing to --help.
+	if _, err := run("setup"); err == nil || !strings.Contains(err.Error(), "isess setup --help") {
+		t.Fatalf("expected non-interactive error mentioning `isess setup --help`, got: %v", err)
+	}
+}
+
+func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+
+	workDir := filepath.Join(home, ".claude")
+	personalDir := filepath.Join(home, ".claude.personal")
+	backupDir := filepath.Join(home, ".claude.bak")
+	syncDir := filepath.Join(home, "icloud-sync")
+	cfgPath := filepath.Join(home, "config.toml")
+	dbPath := filepath.Join(home, "index.db")
+
+	for _, d := range []string{
+		filepath.Join(workDir, "projects", "-tmp-work"),
+		filepath.Join(personalDir, "projects", "-tmp-personal"),
+		backupDir,
+		syncDir,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Drop one minimal Claude transcript in each active account.
+	writeTx := func(root, sid, prompt string) {
+		p := filepath.Join(root, "projects", "-tmp-work", sid+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		data := `{"type":"user","uuid":"u1","sessionId":"` + sid + `","cwd":"/tmp/repo","timestamp":"2026-12-08T10:00:00Z","message":{"role":"user","content":"` + prompt + `"}}` + "\n" +
+			`{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"` + sid + `","cwd":"/tmp/repo","timestamp":"2026-12-08T10:00:05Z","message":{"id":"m1","role":"assistant","model":"claude-sonnet","content":[{"type":"text","text":"done"}]}}` + "\n"
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTx(workDir, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "work task")
+	writeTx(personalDir, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "personal task")
+
+	// Simulated interactive answers:
+	// 1. Machine name: my-mac
+	// 2. Sync folder: <syncDir>
+	// 3. Configure detected accounts? Y (Enter)
+	// 4. Include ~/.claude? Y (Enter)
+	// 5. Account name for ~/.claude [work]: (Enter -> "work")
+	// 6. Sync "work" sessions? n (local-only!)
+	// 7. Include ~/.claude.personal? Y (Enter)
+	// 8. Account name for ~/.claude.personal [personal]: (Enter -> "personal")
+	// 9. Sync "personal" sessions? y (Enter)
+	// 10. Add another agent source? n (Enter)
+	// 11. Install agent skill? Y (Enter)
+	// 12. Skill selection [detected]: (Enter -> installs both claude/work and claude/personal)
+	// 13. Index now? Y (Enter)
+	// 14. Sync now? Y (Enter)
+	// 15. Install background service? Y (Enter)
+	answers := strings.Join([]string{
+		"my-mac",
+		syncDir,
+		"",
+		"",
+		"",
+		"n",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+	}, "\n") + "\n"
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader(answers))
+
+	serviceInstalled := false
+	deps := setupDeps{
+		homeDir: home,
+		getenv:  func(string) string { return "" },
+		goos:    "linux",
+		installService: func(binPath, cfgP, logDir string) (string, error) {
+			serviceInstalled = true
+			return "/tmp/fake-isess.service", nil
+		},
+		serviceStatus: func() (string, error) { return "not installed", nil },
+		skipTTYCheck:  true,
+	}
+
+	flags := &appFlags{configPath: cfgPath, dbPath: dbPath}
+	if err := runSetupWizard(context.Background(), cmd, flags, deps); err != nil {
+		t.Fatalf("runSetupWizard: %v\nOutput:\n%s", err, out.String())
+	}
+
+	// Verify saved config.toml.
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load saved config: %v", err)
+	}
+	if cfg.MachineName != "my-mac" || cfg.Sync.Backend != "folder" || cfg.Sync.FolderPath != syncDir {
+		t.Fatalf("unexpected saved config: %+v", cfg)
+	}
+	if len(cfg.Index.Sources) != 2 {
+		t.Fatalf("expected 2 configured sources (skipping .claude.bak), got %+v", cfg.Index.Sources)
+	}
+	if cfg.Index.Sources[0].Name != "work" || cfg.Index.Sources[0].SyncEnabled() {
+		t.Fatalf("expected work source with sync=false, got %+v", cfg.Index.Sources[0])
+	}
+	if cfg.Index.Sources[1].Name != "personal" || !cfg.Index.Sources[1].SyncEnabled() {
+		t.Fatalf("expected personal source with sync=true, got %+v", cfg.Index.Sources[1])
+	}
+
+	// Verify SKILL.md installed into both accounts.
+	for _, skillPath := range []string{
+		filepath.Join(workDir, "skills", "isess", "SKILL.md"),
+		filepath.Join(personalDir, "skills", "isess", "SKILL.md"),
+	} {
+		if _, err := os.Stat(skillPath); err != nil {
+			t.Fatalf("expected skill installed at %s: %v", skillPath, err)
+		}
+	}
+
+	// Verify both sessions indexed and only personal synced.
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	stats, err := st.Stats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.ByAccount["work"] != 1 || stats.ByAccount["personal"] != 1 {
+		t.Fatalf("expected 1 work and 1 personal session indexed, got %+v", stats.ByAccount)
+	}
+	if !serviceInstalled {
+		t.Fatalf("expected background service installer hook to be invoked")
 	}
 }
 
