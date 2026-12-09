@@ -116,18 +116,12 @@ func (m *Manager) content() []byte {
 	return skills.SkillMD
 }
 
-// Targets returns all supported coding agent skill targets in canonical order.
-// If Sources contains entries for a given agent, they replace the default
-// target for that agent.
+// Targets returns supported coding agent skill targets.
+// When Sources is non-empty (from [[index.sources]] in config.toml), ONLY the
+// configured sources are returned (in config order). When Sources is empty,
+// all 4 default agent targets are returned.
 func (m *Manager) Targets() []Target {
 	home := m.HomeDir
-
-	byAgent := make(map[vendors.Slug][]config.SourceConfig)
-	for _, sc := range m.Sources {
-		if slug, ok := config.ParseAgentSlug(sc.Agent); ok && len(sc.AllPaths()) > 0 {
-			byAgent[slug] = append(byAgent[slug], sc)
-		}
-	}
 
 	mkTarget := func(id, account, display string, aliases []string, skillsParent string, detect []string) Target {
 		dir := filepath.Join(skillsParent, "skills", skills.Name)
@@ -142,10 +136,30 @@ func (m *Manager) Targets() []Target {
 		}
 	}
 
-	mkConfiguredTargets := func(slug vendors.Slug, baseID, baseDisplay string, baseAliases []string, list []config.SourceConfig) []Target {
+	agentMeta := func(slug vendors.Slug) (baseID, baseDisplay string, baseAliases []string) {
+		switch slug {
+		case vendors.ClaudeCode:
+			return "claude", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}
+		case vendors.Codex:
+			return "codex", "Codex", []string{"openai-codex"}
+		case vendors.Cursor:
+			return "cursor", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}
+		case vendors.Antigravity:
+			return "antigravity", "Antigravity", []string{"agy", "gemini"}
+		default:
+			return string(slug), string(slug), nil
+		}
+	}
+
+	if len(m.Sources) > 0 {
 		var out []Target
 		idxByFile := make(map[string]int)
-		for _, sc := range list {
+		for _, sc := range m.Sources {
+			slug, ok := config.ParseAgentSlug(sc.Agent)
+			if !ok || len(sc.AllPaths()) == 0 {
+				continue
+			}
+			baseID, baseDisplay, baseAliases := agentMeta(slug)
 			account := strings.TrimSpace(sc.Name)
 			id := baseID
 			display := baseDisplay
@@ -210,57 +224,41 @@ func (m *Manager) Targets() []Target {
 	var targets []Target
 
 	// 1. Claude Code
-	if list := byAgent[vendors.ClaudeCode]; len(list) > 0 {
-		targets = append(targets, mkConfiguredTargets(vendors.ClaudeCode, "claude", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, list)...)
-	} else {
-		claudeRoot := filepath.Join(home, ".claude")
-		if env := strings.TrimSpace(m.getenv("CLAUDE_CONFIG_DIR")); env != "" {
-			claudeRoot = env
-		}
-		targets = append(targets, mkTarget("claude", "", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, claudeRoot, []string{claudeRoot}))
+	claudeRoot := filepath.Join(home, ".claude")
+	if env := strings.TrimSpace(m.getenv("CLAUDE_CONFIG_DIR")); env != "" {
+		claudeRoot = env
 	}
+	targets = append(targets, mkTarget("claude", "", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, claudeRoot, []string{claudeRoot}))
 
 	// 2. Codex
-	if list := byAgent[vendors.Codex]; len(list) > 0 {
-		targets = append(targets, mkConfiguredTargets(vendors.Codex, "codex", "Codex", []string{"openai-codex"}, list)...)
-	} else {
-		codexRoot := filepath.Join(home, ".codex")
-		if env := strings.TrimSpace(m.getenv("CODEX_HOME")); env != "" {
-			codexRoot = env
-		}
-		targets = append(targets, mkTarget("codex", "", "Codex", []string{"openai-codex"}, codexRoot, []string{codexRoot}))
+	codexRoot := filepath.Join(home, ".codex")
+	if env := strings.TrimSpace(m.getenv("CODEX_HOME")); env != "" {
+		codexRoot = env
 	}
+	targets = append(targets, mkTarget("codex", "", "Codex", []string{"openai-codex"}, codexRoot, []string{codexRoot}))
 
 	// 3. Cursor
-	if list := byAgent[vendors.Cursor]; len(list) > 0 {
-		targets = append(targets, mkConfiguredTargets(vendors.Cursor, "cursor", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, list)...)
+	cursorRoot := filepath.Join(home, ".cursor")
+	cursorDetect := []string{cursorRoot}
+	if m.goos() == "darwin" {
+		cursorDetect = append(cursorDetect, filepath.Join(home, "Library", "Application Support", "Cursor"))
 	} else {
-		cursorRoot := filepath.Join(home, ".cursor")
-		cursorDetect := []string{cursorRoot}
-		if m.goos() == "darwin" {
-			cursorDetect = append(cursorDetect, filepath.Join(home, "Library", "Application Support", "Cursor"))
-		} else {
-			cursorDetect = append(cursorDetect, filepath.Join(home, ".config", "Cursor"))
-		}
-		targets = append(targets, mkTarget("cursor", "", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, cursorRoot, cursorDetect))
+		cursorDetect = append(cursorDetect, filepath.Join(home, ".config", "Cursor"))
 	}
+	targets = append(targets, mkTarget("cursor", "", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, cursorRoot, cursorDetect))
 
 	// 4. Antigravity
-	if list := byAgent[vendors.Antigravity]; len(list) > 0 {
-		targets = append(targets, mkConfiguredTargets(vendors.Antigravity, "antigravity", "Antigravity", []string{"agy", "gemini"}, list)...)
-	} else {
-		agySkillsRoot := filepath.Join(home, ".gemini", "config")
-		agyDetect := []string{
-			filepath.Join(home, ".gemini"),
-			agySkillsRoot,
-		}
-		if m.goos() == "darwin" {
-			agyDetect = append(agyDetect, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
-		} else {
-			agyDetect = append(agyDetect, filepath.Join(home, ".config", "orca", "agy-sessions"))
-		}
-		targets = append(targets, mkTarget("antigravity", "", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect))
+	agySkillsRoot := filepath.Join(home, ".gemini", "config")
+	agyDetect := []string{
+		filepath.Join(home, ".gemini"),
+		agySkillsRoot,
 	}
+	if m.goos() == "darwin" {
+		agyDetect = append(agyDetect, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
+	} else {
+		agyDetect = append(agyDetect, filepath.Join(home, ".config", "orca", "agy-sessions"))
+	}
+	targets = append(targets, mkTarget("antigravity", "", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect))
 
 	return targets
 }

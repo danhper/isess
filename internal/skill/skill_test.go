@@ -270,16 +270,16 @@ func TestManagerMultiAccountSources(t *testing.T) {
 		},
 	}
 
-	// Configured claude (2) + antigravity (1 deduplicated skill file) + default codex & cursor (2) = 5.
+	// Only configured sources should be returned: claude (2) + antigravity (1 deduplicated skill file) = 3.
 	targets := mgr.Targets()
-	if len(targets) != 5 {
-		t.Fatalf("expected 5 targets, got %d: %+v", len(targets), targets)
+	if len(targets) != 3 {
+		t.Fatalf("expected 3 targets (configured sources only), got %d: %+v", len(targets), targets)
 	}
 	if targets[0].ID != "claude/work" || targets[1].ID != "claude/personal" {
 		t.Fatalf("unexpected claude targets: %+v", targets[:2])
 	}
 	// Both antigravity and antigravity-cli under ~/.gemini should collapse into one ~/.gemini/config skill target.
-	agyTarget := targets[4]
+	agyTarget := targets[2]
 	if agyTarget.ID != "antigravity/work" || agyTarget.SkillFile != filepath.Join(home, ".gemini", "config", "skills", "isess", "SKILL.md") {
 		t.Fatalf("unexpected antigravity target: %+v", agyTarget)
 	}
