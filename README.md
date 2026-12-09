@@ -64,7 +64,7 @@ name  = "work"
 paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 ```
 
-Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When one or more `[[index.sources]]` entries are configured for an agent, they replace the default path for that agent while leaving other agents on their defaults. Configured accounts are automatically watched by `isess daemon`, targeted by `isess skill install`, and filterable with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
+Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
 
 ## Architecture
 

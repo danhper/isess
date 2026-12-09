@@ -436,6 +436,9 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	workDir := filepath.Join(home, ".claude")
 	personalDir := filepath.Join(home, ".claude.personal")
 	backupDir := filepath.Join(home, ".claude.bak")
+	codexDir := filepath.Join(home, ".codex")
+	agyDir := filepath.Join(home, ".gemini", "antigravity")
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
 	syncDir := filepath.Join(home, "icloud-sync")
 	cfgPath := filepath.Join(home, "config.toml")
 	dbPath := filepath.Join(home, "index.db")
@@ -444,6 +447,9 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 		filepath.Join(workDir, "projects", "-tmp-work"),
 		filepath.Join(personalDir, "projects", "-tmp-personal"),
 		backupDir,
+		codexDir,
+		agyDir,
+		agyCLIDir,
 		syncDir,
 	} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -466,53 +472,38 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	writeTx(workDir, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "work task")
 	writeTx(personalDir, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "personal task")
 
-	// Simulated interactive answers:
-	// 1. Machine name: my-mac
-	// 2. Sync folder: <syncDir>
-	// 3. Configure detected accounts? Y (Enter)
-	// 4. Include ~/.claude? Y (Enter)
-	// 5. Account name for ~/.claude [work]: (Enter -> "work")
-	// 6. Sync "work" sessions? n (local-only!)
-	// 7. Include ~/.claude.personal? Y (Enter)
-	// 8. Account name for ~/.claude.personal [personal]: (Enter -> "personal")
-	// 9. Sync "personal" sessions? y (Enter)
-	// 10. Add another agent source? y -> add codex using default path [~/.codex], then second codex, then antigravity (2 paths in one source)
-	// 11. Install agent skill? Y (Enter)
-	// 12. Skill selection [detected]: (Enter -> installs detected accounts)
-	// 13. Index now? Y (Enter)
-	// 14. Sync now? Y (Enter)
-	// 15. Install background service? Y (Enter)
+	// Detected candidates in order:
+	//   1. claude (~/.claude)
+	//   2. claude (~/.claude.personal)
+	//   3. codex (~/.codex)
+	//   4. antigravity (~/.gemini/antigravity, ~/.gemini/antigravity-cli)
+	// Simulated interactive answers (Enter accepts [Y/n] defaults!):
 	answers := strings.Join([]string{
-		"my-mac",
-		syncDir,
-		"",
-		"",
-		"",
-		"n",
-		"",
-		"",
-		"",
-		"y",                 // add another agent source
-		"codex",             // agent
-		"",                  // accept default path [~/.codex]
-		"work",              // account name
-		"y",                 // sync codex/work
-		"y",                 // add another agent source
-		"",                  // accept default agent [codex]
-		"~/.codex.personal", // second codex path (default should be empty now)
-		"",                  // accept suggested name [personal]
-		"y",                 // sync codex/personal
-		"y",                 // add another agent source
-		"antigravity",       // agent
-		"",                  // accept default comma-separated paths [~/.gemini/antigravity, ~/.gemini/antigravity-cli]
-		"work",              // account name
-		"y",                 // sync antigravity/work
-		"n",                 // done adding sources
-		"",
-		"",
-		"",
-		"",
-		"",
+		"my-mac",            // 1. Machine name
+		syncDir,             // 2. Sync folder
+		"",                  // 3. Include claude (~/.claude)? [Y/n] -> Y
+		"",                  //    Account name [work] -> work
+		"n",                 //    Sync "claude/work"? -> n (local-only)
+		"",                  // 4. Include claude (~/.claude.personal)? [Y/n] -> Y
+		"",                  //    Account name [personal] -> personal
+		"",                  //    Sync "claude/personal"? [Y/n] -> Y
+		"",                  // 5. Include codex (~/.codex)? [Y/n] -> Y
+		"work",              //    Account name [] -> work
+		"",                  //    Sync "codex/work"? [Y/n] -> Y
+		"",                  // 6. Include antigravity (~/.gemini/antigravity, ~/.gemini/antigravity-cli)? [Y/n] -> Y
+		"work",              //    Account name [] -> work
+		"",                  //    Sync "antigravity/work"? [Y/n] -> Y
+		"y",                 // 7. Add another agent source? -> y
+		"codex",             //    Agent -> codex
+		"~/.codex.personal", //    Path (default blank since ~/.codex already added)
+		"",                  //    Account name [personal] -> personal
+		"",                  //    Sync? [Y/n] -> Y
+		"n",                 // 8. Add another agent source? -> n
+		"",                  // 9. Install agent skill? [Y/n] -> Y
+		"",                  //    Skill selection [detected] -> Enter
+		"",                  // 10. Index now? [Y/n] -> Y
+		"",                  // 11. Sync now? [Y/n] -> Y
+		"",                  // 12. Install background service? [Y/n] -> Y
 	}, "\n") + "\n"
 
 	var out bytes.Buffer
@@ -547,27 +538,29 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 		t.Fatalf("unexpected saved config: %+v", cfg)
 	}
 	if len(cfg.Index.Sources) != 5 {
-		t.Fatalf("expected 5 configured sources (2 claude + 2 codex + 1 antigravity, skipping .claude.bak), got %+v", cfg.Index.Sources)
+		t.Fatalf("expected 5 configured sources (2 claude + 1 detected codex + 1 antigravity + 1 added codex), got %+v", cfg.Index.Sources)
 	}
 	if cfg.Index.Sources[0].Name != "work" || cfg.Index.Sources[0].SyncEnabled() {
-		t.Fatalf("expected work source with sync=false, got %+v", cfg.Index.Sources[0])
+		t.Fatalf("expected claude work source with sync=false, got %+v", cfg.Index.Sources[0])
 	}
 	if cfg.Index.Sources[1].Name != "personal" || !cfg.Index.Sources[1].SyncEnabled() {
-		t.Fatalf("expected personal source with sync=true, got %+v", cfg.Index.Sources[1])
+		t.Fatalf("expected claude personal source with sync=true, got %+v", cfg.Index.Sources[1])
 	}
-	if cfg.Index.Sources[2].Agent != "codex" || len(cfg.Index.Sources[2].Paths) != 1 || cfg.Index.Sources[2].Paths[0] != filepath.Join(home, ".codex") || cfg.Index.Sources[2].Name != "work" {
-		t.Fatalf("expected default codex path ~/.codex, got %+v", cfg.Index.Sources[2])
+	if cfg.Index.Sources[2].Agent != "codex" || len(cfg.Index.Sources[2].Paths) != 1 || cfg.Index.Sources[2].Paths[0] != codexDir || cfg.Index.Sources[2].Name != "work" {
+		t.Fatalf("expected detected codex source, got %+v", cfg.Index.Sources[2])
 	}
-	if cfg.Index.Sources[3].Agent != "codex" || len(cfg.Index.Sources[3].Paths) != 1 || cfg.Index.Sources[3].Paths[0] != filepath.Join(home, ".codex.personal") || cfg.Index.Sources[3].Name != "personal" {
-		t.Fatalf("expected second codex path ~/.codex.personal, got %+v", cfg.Index.Sources[3])
+	if cfg.Index.Sources[3].Agent != "antigravity" || cfg.Index.Sources[3].Name != "work" || len(cfg.Index.Sources[3].Paths) != 2 ||
+		cfg.Index.Sources[3].Paths[0] != agyDir || cfg.Index.Sources[3].Paths[1] != agyCLIDir {
+		t.Fatalf("expected detected antigravity source with both IDE and CLI paths, got %+v", cfg.Index.Sources[3])
 	}
-	if cfg.Index.Sources[4].Agent != "antigravity" || cfg.Index.Sources[4].Name != "work" || len(cfg.Index.Sources[4].Paths) != 2 ||
-		cfg.Index.Sources[4].Paths[0] != filepath.Join(home, ".gemini", "antigravity") ||
-		cfg.Index.Sources[4].Paths[1] != filepath.Join(home, ".gemini", "antigravity-cli") {
-		t.Fatalf("expected antigravity source with both IDE and CLI paths, got %+v", cfg.Index.Sources[4])
+	if cfg.Index.Sources[4].Agent != "codex" || len(cfg.Index.Sources[4].Paths) != 1 || cfg.Index.Sources[4].Paths[0] != filepath.Join(home, ".codex.personal") || cfg.Index.Sources[4].Name != "personal" {
+		t.Fatalf("expected manually added second codex source, got %+v", cfg.Index.Sources[4])
 	}
-	if !strings.Contains(out.String(), "Directory path(s), comma-separated (e.g. ~/.codex.personal) [~/.codex]:") {
-		t.Fatalf("expected agent-specific example and default path prompt in output:\n%s", out.String())
+	if !strings.Contains(out.String(), "Include codex (~/.codex)? [Y/n]:") {
+		t.Fatalf("expected detected codex prompt with [Y/n] default:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Include antigravity (~/.gemini/antigravity, ~/.gemini/antigravity-cli)? [Y/n]:") {
+		t.Fatalf("expected detected antigravity prompt with [Y/n] default:\n%s", out.String())
 	}
 
 	// Verify SKILL.md installed into both accounts.
