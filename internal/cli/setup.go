@@ -16,6 +16,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/daemon"
 	"github.com/danhper/indexed-sessions/internal/indexer"
 	"github.com/danhper/indexed-sessions/internal/skill"
+	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 	"github.com/spf13/cobra"
 )
@@ -326,6 +327,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		}
 
 		// Allow adding additional agent directories manually.
+		defaultAgent := "claude"
 		for {
 			addPrompt := "Add another agent source directory?"
 			if len(newSources) == 0 {
@@ -338,7 +340,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			if !addMore {
 				break
 			}
-			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", "claude")
+			agRaw, err := promptLine(out, reader, "  Agent (claude, codex, cursor, antigravity)", defaultAgent)
 			if err != nil {
 				return err
 			}
@@ -347,7 +349,10 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
 				continue
 			}
-			rawPath, err := promptLine(out, reader, "  Directory path (e.g. ~/.claude.personal)", "")
+			agKey := setupAgentKey(slug)
+			defaultAgent = agKey
+			defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
+			rawPath, err := promptLine(out, reader, fmt.Sprintf("  Directory path (e.g. %s)", examplePath), defPath)
 			if err != nil {
 				return err
 			}
@@ -355,12 +360,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				fmt.Fprintln(out, "  Skipped (empty path).")
 				continue
 			}
-			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(shortAgent(string(slug)), rawPath, nil))
+			name, err := promptLine(out, reader, "  Account name (e.g. work, personal)", suggestAccountName(agKey, rawPath, nil))
 			if err != nil {
 				return err
 			}
 			sc := config.SourceConfig{
-				Agent: shortAgent(string(slug)),
+				Agent: agKey,
 				Name:  name,
 				Path:  rawPath,
 			}
@@ -698,4 +703,72 @@ func shortenHome(p, home string) string {
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
+}
+
+func setupAgentKey(slug vendors.Slug) string {
+	switch slug {
+	case vendors.ClaudeCode:
+		return "claude"
+	case vendors.Codex:
+		return "codex"
+	case vendors.Cursor:
+		return "cursor"
+	case vendors.Antigravity:
+		return "antigravity"
+	default:
+		return string(slug)
+	}
+}
+
+func defaultPathAndExample(slug vendors.Slug, detected []string, existing []config.SourceConfig, home string) (defaultPath, example string) {
+	var canonicalDefault string
+	switch slug {
+	case vendors.ClaudeCode:
+		canonicalDefault = "~/.claude"
+		example = "~/.claude.personal"
+	case vendors.Codex:
+		canonicalDefault = "~/.codex"
+		example = "~/.codex.personal"
+	case vendors.Cursor:
+		canonicalDefault = "~/.cursor"
+		example = "~/.cursor.personal"
+	case vendors.Antigravity:
+		canonicalDefault = "~/.gemini/antigravity"
+		example = "~/.gemini/antigravity"
+	}
+
+	used := make(map[string]bool, len(existing))
+	for _, s := range existing {
+		if exSlug, ok := config.ParseAgentSlug(s.Agent); ok && exSlug == slug {
+			used[filepath.Clean(expandHomeWith(s.Path, home))] = true
+		}
+	}
+
+	for _, c := range detected {
+		clean := filepath.Clean(expandHomeWith(c, home))
+		if !used[clean] {
+			return shortenHome(clean, home), example
+		}
+	}
+	if canonicalDefault != "" {
+		clean := filepath.Clean(expandHomeWith(canonicalDefault, home))
+		if !used[clean] {
+			return canonicalDefault, example
+		}
+	}
+	return "", example
+}
+
+func expandHomeWith(p, home string) string {
+	p = strings.TrimSpace(p)
+	if p == "" || p[0] != '~' || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
 }
