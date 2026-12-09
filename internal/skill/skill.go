@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 )
 
@@ -25,9 +27,11 @@ const (
 	StateOutdated     InstallState = "outdated"
 )
 
-// Target identifies a coding agent that supports SKILL.md files.
+// Target identifies a coding agent (or named agent account) that supports
+// SKILL.md files.
 type Target struct {
 	ID          string   `json:"agent"`
+	Account     string   `json:"account,omitempty"`
 	DisplayName string   `json:"display_name"`
 	Aliases     []string `json:"-"`
 	SkillDir    string   `json:"skill_dir"`
@@ -39,6 +43,7 @@ type Target struct {
 // and whether the isess skill is installed and up to date.
 type TargetStatus struct {
 	Agent       string       `json:"agent"`
+	Account     string       `json:"account,omitempty"`
 	DisplayName string       `json:"display_name"`
 	State       InstallState `json:"state"`
 	Detected    bool         `json:"detected"`
@@ -49,18 +54,20 @@ type TargetStatus struct {
 // ActionResult reports the outcome of installing or uninstalling for one agent.
 type ActionResult struct {
 	Agent       string `json:"agent"`
+	Account     string `json:"account,omitempty"`
 	DisplayName string `json:"display_name"`
 	SkillFile   string `json:"skill_file"`
 	Action      string `json:"action"` // "installed", "updated", "unchanged", "removed", "not installed"
 }
 
 // Manager resolves agent skill paths and performs install/uninstall/status
-// operations. HomeDir, Getenv, GOOS, and Content can be overridden in tests.
+// operations. HomeDir, Getenv, GOOS, Content, and Sources can be overridden in tests.
 type Manager struct {
 	HomeDir string
 	Getenv  func(string) string
 	GOOS    string
 	Content []byte
+	Sources []config.SourceConfig
 }
 
 // DefaultManager returns a Manager configured for the current user environment.
@@ -75,6 +82,17 @@ func DefaultManager() (*Manager, error) {
 		GOOS:    runtime.GOOS,
 		Content: skills.SkillMD,
 	}, nil
+}
+
+// ManagerForConfig returns a Manager aware of any [[index.sources]] configured
+// in cfg.
+func ManagerForConfig(cfg config.Config) (*Manager, error) {
+	mgr, err := DefaultManager()
+	if err != nil {
+		return nil, err
+	}
+	mgr.Sources = cfg.Index.Sources
+	return mgr, nil
 }
 
 func (m *Manager) getenv(key string) string {
@@ -99,42 +117,23 @@ func (m *Manager) content() []byte {
 }
 
 // Targets returns all supported coding agent skill targets in canonical order.
+// If Sources contains entries for a given agent, they replace the default
+// target for that agent.
 func (m *Manager) Targets() []Target {
 	home := m.HomeDir
 
-	claudeRoot := filepath.Join(home, ".claude")
-	if env := strings.TrimSpace(m.getenv("CLAUDE_CONFIG_DIR")); env != "" {
-		claudeRoot = env
+	byAgent := make(map[vendors.Slug][]config.SourceConfig)
+	for _, sc := range m.Sources {
+		if slug, ok := config.ParseAgentSlug(sc.Agent); ok && strings.TrimSpace(sc.Path) != "" {
+			byAgent[slug] = append(byAgent[slug], sc)
+		}
 	}
 
-	codexRoot := filepath.Join(home, ".codex")
-	if env := strings.TrimSpace(m.getenv("CODEX_HOME")); env != "" {
-		codexRoot = env
-	}
-
-	cursorRoot := filepath.Join(home, ".cursor")
-	cursorDetect := []string{cursorRoot}
-	if m.goos() == "darwin" {
-		cursorDetect = append(cursorDetect, filepath.Join(home, "Library", "Application Support", "Cursor"))
-	} else {
-		cursorDetect = append(cursorDetect, filepath.Join(home, ".config", "Cursor"))
-	}
-
-	agySkillsRoot := filepath.Join(home, ".gemini", "config")
-	agyDetect := []string{
-		filepath.Join(home, ".gemini"),
-		agySkillsRoot,
-	}
-	if m.goos() == "darwin" {
-		agyDetect = append(agyDetect, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
-	} else {
-		agyDetect = append(agyDetect, filepath.Join(home, ".config", "orca", "agy-sessions"))
-	}
-
-	mkTarget := func(id, display string, aliases []string, skillsParent string, detect []string) Target {
+	mkTarget := func(id, account, display string, aliases []string, skillsParent string, detect []string) Target {
 		dir := filepath.Join(skillsParent, "skills", skills.Name)
 		return Target{
 			ID:          id,
+			Account:     account,
 			DisplayName: display,
 			Aliases:     aliases,
 			SkillDir:    dir,
@@ -143,25 +142,154 @@ func (m *Manager) Targets() []Target {
 		}
 	}
 
-	return []Target{
-		mkTarget("claude", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, claudeRoot, []string{claudeRoot}),
-		mkTarget("codex", "Codex", []string{"openai-codex"}, codexRoot, []string{codexRoot}),
-		mkTarget("cursor", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, cursorRoot, cursorDetect),
-		mkTarget("antigravity", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect),
+	mkConfiguredTargets := func(slug vendors.Slug, baseID, baseDisplay string, baseAliases []string, list []config.SourceConfig) []Target {
+		var out []Target
+		seenFiles := make(map[string]bool)
+		for _, sc := range list {
+			p := filepath.Clean(expandHomeDir(strings.TrimSpace(sc.Path), home))
+			var skillsParent string
+			switch slug {
+			case vendors.ClaudeCode:
+				if filepath.Base(p) == "projects" {
+					skillsParent = filepath.Dir(p)
+				} else {
+					skillsParent = p
+				}
+			case vendors.Codex:
+				if filepath.Base(p) == "sessions" {
+					skillsParent = filepath.Dir(p)
+				} else {
+					skillsParent = p
+				}
+			case vendors.Cursor:
+				if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
+					continue
+				}
+				if filepath.Base(p) == "projects" {
+					skillsParent = filepath.Dir(p)
+				} else {
+					skillsParent = p
+				}
+			case vendors.Antigravity:
+				if filepath.Base(p) == "antigravity" && filepath.Base(filepath.Dir(p)) == ".gemini" {
+					skillsParent = filepath.Join(filepath.Dir(p), "config")
+				} else {
+					skillsParent = p
+				}
+			}
+			if skillsParent == "" {
+				continue
+			}
+
+			account := strings.TrimSpace(sc.Name)
+			id := baseID
+			display := baseDisplay
+			aliases := append([]string{baseID}, baseAliases...)
+			if account != "" {
+				id = baseID + "/" + account
+				display = fmt.Sprintf("%s (%s)", baseDisplay, account)
+				aliases = append(aliases, baseID+":"+account)
+				for _, a := range baseAliases {
+					aliases = append(aliases, a+"/"+account, a+":"+account)
+				}
+			}
+			t := mkTarget(id, account, display, aliases, skillsParent, []string{skillsParent, p})
+			if seenFiles[t.SkillFile] {
+				continue
+			}
+			seenFiles[t.SkillFile] = true
+			out = append(out, t)
+		}
+		return out
 	}
+
+	var targets []Target
+
+	// 1. Claude Code
+	if list := byAgent[vendors.ClaudeCode]; len(list) > 0 {
+		targets = append(targets, mkConfiguredTargets(vendors.ClaudeCode, "claude", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, list)...)
+	} else {
+		claudeRoot := filepath.Join(home, ".claude")
+		if env := strings.TrimSpace(m.getenv("CLAUDE_CONFIG_DIR")); env != "" {
+			claudeRoot = env
+		}
+		targets = append(targets, mkTarget("claude", "", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}, claudeRoot, []string{claudeRoot}))
+	}
+
+	// 2. Codex
+	if list := byAgent[vendors.Codex]; len(list) > 0 {
+		targets = append(targets, mkConfiguredTargets(vendors.Codex, "codex", "Codex", []string{"openai-codex"}, list)...)
+	} else {
+		codexRoot := filepath.Join(home, ".codex")
+		if env := strings.TrimSpace(m.getenv("CODEX_HOME")); env != "" {
+			codexRoot = env
+		}
+		targets = append(targets, mkTarget("codex", "", "Codex", []string{"openai-codex"}, codexRoot, []string{codexRoot}))
+	}
+
+	// 3. Cursor
+	if list := byAgent[vendors.Cursor]; len(list) > 0 {
+		targets = append(targets, mkConfiguredTargets(vendors.Cursor, "cursor", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, list)...)
+	} else {
+		cursorRoot := filepath.Join(home, ".cursor")
+		cursorDetect := []string{cursorRoot}
+		if m.goos() == "darwin" {
+			cursorDetect = append(cursorDetect, filepath.Join(home, "Library", "Application Support", "Cursor"))
+		} else {
+			cursorDetect = append(cursorDetect, filepath.Join(home, ".config", "Cursor"))
+		}
+		targets = append(targets, mkTarget("cursor", "", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}, cursorRoot, cursorDetect))
+	}
+
+	// 4. Antigravity
+	if list := byAgent[vendors.Antigravity]; len(list) > 0 {
+		targets = append(targets, mkConfiguredTargets(vendors.Antigravity, "antigravity", "Antigravity", []string{"agy", "gemini"}, list)...)
+	} else {
+		agySkillsRoot := filepath.Join(home, ".gemini", "config")
+		agyDetect := []string{
+			filepath.Join(home, ".gemini"),
+			agySkillsRoot,
+		}
+		if m.goos() == "darwin" {
+			agyDetect = append(agyDetect, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
+		} else {
+			agyDetect = append(agyDetect, filepath.Join(home, ".config", "orca", "agy-sessions"))
+		}
+		targets = append(targets, mkTarget("antigravity", "", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect))
+	}
+
+	return targets
 }
 
-// ResolveAgents resolves user-supplied agent names or aliases to canonical
-// Targets in canonical order, deduplicating entries.
-func (m *Manager) ResolveAgents(names []string) ([]Target, error) {
-	targets := m.Targets()
-	byKey := make(map[string]int, len(targets)*3)
+func buildTargetIndex(targets []Target) map[string][]int {
+	byKey := make(map[string][]int, len(targets)*4)
+	add := func(k string, idx int) {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" {
+			return
+		}
+		for _, prev := range byKey[k] {
+			if prev == idx {
+				return
+			}
+		}
+		byKey[k] = append(byKey[k], idx)
+	}
 	for i, t := range targets {
-		byKey[strings.ToLower(t.ID)] = i
+		add(t.ID, i)
 		for _, a := range t.Aliases {
-			byKey[strings.ToLower(a)] = i
+			add(a, i)
 		}
 	}
+	return byKey
+}
+
+// ResolveAgents resolves user-supplied agent names or aliases (including
+// "<agent>/<account>" for named accounts) to canonical Targets in canonical
+// order, deduplicating entries.
+func (m *Manager) ResolveAgents(names []string) ([]Target, error) {
+	targets := m.Targets()
+	byKey := buildTargetIndex(targets)
 
 	selected := make([]bool, len(targets))
 	var unknown []string
@@ -174,12 +302,14 @@ func (m *Manager) ResolveAgents(names []string) ([]Target, error) {
 				}
 				continue
 			}
-			idx, ok := byKey[key]
+			idxs, ok := byKey[key]
 			if !ok {
 				unknown = append(unknown, part)
 				continue
 			}
-			selected[idx] = true
+			for _, idx := range idxs {
+				selected[idx] = true
+			}
 		}
 	}
 	if len(unknown) > 0 {
@@ -212,6 +342,7 @@ func (m *Manager) Status() []TargetStatus {
 func (m *Manager) targetStatus(t Target) TargetStatus {
 	st := TargetStatus{
 		Agent:       t.ID,
+		Account:     t.Account,
 		DisplayName: t.DisplayName,
 		State:       StateNotInstalled,
 		Detected:    anyPathExists(t.DetectPaths),
@@ -246,6 +377,7 @@ func (m *Manager) Install(targets []Target) ([]ActionResult, error) {
 func (m *Manager) installOne(t Target, want []byte) (ActionResult, error) {
 	res := ActionResult{
 		Agent:       t.ID,
+		Account:     t.Account,
 		DisplayName: t.DisplayName,
 		SkillFile:   t.SkillFile,
 	}
@@ -317,6 +449,7 @@ func (m *Manager) Uninstall(targets []Target) ([]ActionResult, error) {
 func (m *Manager) uninstallOne(t Target) (ActionResult, error) {
 	res := ActionResult{
 		Agent:       t.ID,
+		Account:     t.Account,
 		DisplayName: t.DisplayName,
 		SkillFile:   t.SkillFile,
 	}
@@ -375,13 +508,7 @@ func (m *Manager) ParseSelection(input string, choices []Target, defaultIndices 
 		return out, false, nil
 	}
 
-	byKey := make(map[string]int, len(choices)*3)
-	for i, c := range choices {
-		byKey[strings.ToLower(c.ID)] = i
-		for _, a := range c.Aliases {
-			byKey[strings.ToLower(a)] = i
-		}
-	}
+	byKey := buildTargetIndex(choices)
 
 	selected := make([]bool, len(choices))
 	for _, tok := range splitList(trimmed) {
@@ -392,11 +519,13 @@ func (m *Manager) ParseSelection(input string, choices []Target, defaultIndices 
 			selected[num-1] = true
 			continue
 		}
-		idx, ok := byKey[strings.ToLower(tok)]
+		idxs, ok := byKey[strings.ToLower(tok)]
 		if !ok {
 			return nil, false, fmt.Errorf("unknown selection %q (use numbers 1-%d, agent names, \"all\", or \"q\")", tok, len(choices))
 		}
-		selected[idx] = true
+		for _, idx := range idxs {
+			selected[idx] = true
+		}
 	}
 
 	var out []Target
@@ -424,4 +553,17 @@ func splitList(raw string) []string {
 	return strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t'
 	})
+}
+
+func expandHomeDir(p, home string) string {
+	if p == "" || p[0] != '~' || home == "" {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
 }

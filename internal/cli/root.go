@@ -51,7 +51,7 @@ func NewRootCmd() *cobra.Command {
 		newStatusCmd(flags),
 		newDaemonCmd(flags),
 		newServiceCmd(flags),
-		newSkillCmd(),
+		newSkillCmd(flags),
 	)
 	return root
 }
@@ -144,6 +144,14 @@ func shortAgent(agent string) string {
 	default:
 		return agent
 	}
+}
+
+func formatAgentLabel(agent, account string) string {
+	base := shortAgent(agent)
+	if strings.TrimSpace(account) == "" {
+		return base
+	}
+	return base + "/" + account
 }
 
 func shortID(id string) string {

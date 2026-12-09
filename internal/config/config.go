@@ -22,18 +22,35 @@ type Config struct {
 	Daemon      DaemonConfig `toml:"daemon"`
 }
 
+// SourceConfig configures one named or custom agent account/storage directory.
+// When any [[index.sources]] entries exist for a given agent, they replace the
+// default discovery path for that agent while leaving other agents unaffected.
+type SourceConfig struct {
+	Agent string `toml:"agent"`          // claude, codex, cursor, antigravity (aliases accepted)
+	Name  string `toml:"name,omitempty"` // optional account label (e.g. "work", "personal")
+	Path  string `toml:"path"`           // agent root dir (e.g. ~/.claude, ~/.claude.personal) or store path
+	Sync  *bool  `toml:"sync,omitempty"` // nil/true = push to sync store; false = local-only
+}
+
+// SyncEnabled reports whether sessions from this source should be pushed to the
+// remote sync store (defaults to true when Sync is omitted).
+func (s SourceConfig) SyncEnabled() bool {
+	return s.Sync == nil || *s.Sync
+}
+
 // IndexConfig controls local session collection and FTS indexing.
 type IndexConfig struct {
-	Agents            []string `toml:"agents,omitempty"`
-	IndexThinking     bool     `toml:"index_thinking"`
-	MaxMessageBytes   int      `toml:"max_message_bytes"`
-	IncludeAgentRuns  bool     `toml:"include_agent_runs"`
-	ExcludePaths      []string `toml:"exclude_paths,omitempty"`
-	ClaudeProjectsDir string   `toml:"claude_projects_dir,omitempty"`
-	CodexHomeDir      string   `toml:"codex_home_dir,omitempty"`
-	CursorStorePaths  []string `toml:"cursor_store_paths,omitempty"`
-	CursorProjectsDir string   `toml:"cursor_projects_dir,omitempty"`
-	AntigravityRoots  []string `toml:"antigravity_roots,omitempty"`
+	Agents            []string       `toml:"agents,omitempty"`
+	IndexThinking     bool           `toml:"index_thinking"`
+	MaxMessageBytes   int            `toml:"max_message_bytes"`
+	IncludeAgentRuns  bool           `toml:"include_agent_runs"`
+	ExcludePaths      []string       `toml:"exclude_paths,omitempty"`
+	Sources           []SourceConfig `toml:"sources,omitempty"`
+	ClaudeProjectsDir string         `toml:"claude_projects_dir,omitempty"`
+	CodexHomeDir      string         `toml:"codex_home_dir,omitempty"`
+	CursorStorePaths  []string       `toml:"cursor_store_paths,omitempty"`
+	CursorProjectsDir string         `toml:"cursor_projects_dir,omitempty"`
+	AntigravityRoots  []string       `toml:"antigravity_roots,omitempty"`
 }
 
 // SyncConfig configures cross-machine synchronization.
@@ -130,6 +147,9 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 	cfg.normalize()
+	if err := cfg.validate(); err != nil {
+		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
+	}
 	return cfg, nil
 }
 
@@ -170,6 +190,11 @@ func (c *Config) normalize() {
 	}
 	if c.Index.MaxMessageBytes <= 0 {
 		c.Index.MaxMessageBytes = 64 * 1024
+	}
+	for i, s := range c.Index.Sources {
+		c.Index.Sources[i].Agent = strings.TrimSpace(s.Agent)
+		c.Index.Sources[i].Name = strings.TrimSpace(s.Name)
+		c.Index.Sources[i].Path = expandHome(strings.TrimSpace(s.Path))
 	}
 	if c.Index.ClaudeProjectsDir != "" {
 		c.Index.ClaudeProjectsDir = expandHome(c.Index.ClaudeProjectsDir)

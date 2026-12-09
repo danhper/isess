@@ -30,6 +30,7 @@ const (
 type Session struct {
 	ID              string   `json:"id"` // "<agent>:<native_id>"
 	Agent           string   `json:"agent"`
+	Account         string   `json:"account,omitempty"` // optional named account (e.g. "work", "personal")
 	NativeID        string   `json:"native_id"`
 	MachineID       string   `json:"machine_id"`
 	MachineName     string   `json:"machine_name,omitempty"`
@@ -48,6 +49,7 @@ type Session struct {
 	ContentHash     string   `json:"content_hash"`
 	SourcePath      string   `json:"-"` // strictly local; omitted from sync & hash
 	IsLocal         bool     `json:"-"`
+	NoSync          bool     `json:"-"` // strictly local; true disables pushing to remote sync store
 }
 
 // Message is one normalized turn or tool event inside a Session.
@@ -79,6 +81,8 @@ type SessionBundle struct {
 type FlattenOptions struct {
 	MachineID       string
 	MachineName     string
+	Account         string
+	NoSync          bool
 	MaxMessageBytes int
 }
 
@@ -104,12 +108,14 @@ func FromGraph(disc cmodel.Session, g *session.Graph, opts FlattenOptions) *Sess
 	sess := &Session{
 		ID:            id,
 		Agent:         agent,
+		Account:       strings.TrimSpace(opts.Account),
 		NativeID:      nativeID,
 		MachineID:     opts.MachineID,
 		MachineName:   opts.MachineName,
 		WorkspacePath: disc.WorkingDir,
 		SourcePath:    disc.Path,
 		IsLocal:       true,
+		NoSync:        opts.NoSync,
 	}
 
 	root := g.Root()
@@ -339,6 +345,7 @@ func ComputeHash(b *SessionBundle) string {
 	copySess.ContentHash = ""
 	copySess.SourcePath = ""
 	copySess.IsLocal = false
+	copySess.NoSync = false
 
 	payload := struct {
 		V        int       `json:"v"`
