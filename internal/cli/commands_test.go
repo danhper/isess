@@ -476,9 +476,9 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	// 7. Include ~/.claude.personal? Y (Enter)
 	// 8. Account name for ~/.claude.personal [personal]: (Enter -> "personal")
 	// 9. Sync "personal" sessions? y (Enter)
-	// 10. Add another agent source? n (Enter)
+	// 10. Add another agent source? y -> add codex using default path [~/.codex], then add a second codex path
 	// 11. Install agent skill? Y (Enter)
-	// 12. Skill selection [detected]: (Enter -> installs both claude/work and claude/personal)
+	// 12. Skill selection [detected]: (Enter -> installs detected accounts)
 	// 13. Index now? Y (Enter)
 	// 14. Sync now? Y (Enter)
 	// 15. Install background service? Y (Enter)
@@ -492,7 +492,17 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 		"",
 		"",
 		"",
-		"",
+		"y",                // add another agent source
+		"codex",            // agent
+		"",                 // accept default path [~/.codex]
+		"work",             // account name
+		"y",                // sync codex/work
+		"y",                // add another agent source
+		"",                 // accept default agent [codex]
+		"~/.codex.personal", // second codex path (default should be empty now)
+		"",                 // accept suggested name [personal]
+		"y",                // sync codex/personal
+		"n",                // done adding sources
 		"",
 		"",
 		"",
@@ -531,14 +541,23 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	if cfg.MachineName != "my-mac" || cfg.Sync.Backend != "folder" || cfg.Sync.FolderPath != syncDir {
 		t.Fatalf("unexpected saved config: %+v", cfg)
 	}
-	if len(cfg.Index.Sources) != 2 {
-		t.Fatalf("expected 2 configured sources (skipping .claude.bak), got %+v", cfg.Index.Sources)
+	if len(cfg.Index.Sources) != 4 {
+		t.Fatalf("expected 4 configured sources (2 claude + 2 codex, skipping .claude.bak), got %+v", cfg.Index.Sources)
 	}
 	if cfg.Index.Sources[0].Name != "work" || cfg.Index.Sources[0].SyncEnabled() {
 		t.Fatalf("expected work source with sync=false, got %+v", cfg.Index.Sources[0])
 	}
 	if cfg.Index.Sources[1].Name != "personal" || !cfg.Index.Sources[1].SyncEnabled() {
 		t.Fatalf("expected personal source with sync=true, got %+v", cfg.Index.Sources[1])
+	}
+	if cfg.Index.Sources[2].Agent != "codex" || cfg.Index.Sources[2].Path != filepath.Join(home, ".codex") || cfg.Index.Sources[2].Name != "work" {
+		t.Fatalf("expected default codex path ~/.codex, got %+v", cfg.Index.Sources[2])
+	}
+	if cfg.Index.Sources[3].Agent != "codex" || cfg.Index.Sources[3].Path != filepath.Join(home, ".codex.personal") || cfg.Index.Sources[3].Name != "personal" {
+		t.Fatalf("expected second codex path ~/.codex.personal, got %+v", cfg.Index.Sources[3])
+	}
+	if !strings.Contains(out.String(), "Directory path (e.g. ~/.codex.personal) [~/.codex]:") {
+		t.Fatalf("expected agent-specific example and default path prompt in output:\n%s", out.String())
 	}
 
 	// Verify SKILL.md installed into both accounts.
