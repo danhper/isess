@@ -374,6 +374,42 @@ func TestCLIAccountFiltersAndDisplay(t *testing.T) {
 	}
 }
 
+func TestSetupAndHelpCommands(t *testing.T) {
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("args %v failed: %v", args, err)
+		}
+		return buf.String()
+	}
+
+	rootHelp := run("--help")
+	if !strings.Contains(rootHelp, "isess setup") || !strings.Contains(rootHelp, "[[index.sources]]") {
+		t.Fatalf("expected root --help to point to setup & [[index.sources]]:\n%s", rootHelp)
+	}
+
+	for _, args := range [][]string{{"setup"}, {"help", "setup"}} {
+		out := run(args...)
+		for _, want := range []string{
+			"~/.config/indexed-sessions/config.toml",
+			"[[index.sources]]",
+			"sync  = false",
+			"isess skill install",
+			"isess service install",
+			"Notes for Coding Agents",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("expected %q in `isess %s` output:\n%s", want, strings.Join(args, " "), out)
+			}
+		}
+	}
+}
+
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
