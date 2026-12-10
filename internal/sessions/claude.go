@@ -216,6 +216,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 						outText = resText
 					}
 					(*msgs)[idx].ToolSummary = model.SummarizeToolCall(toolNameByID[res.ToolUseID], toolInputByID[res.ToolUseID], outText, errText)
+					(*msgs)[idx].ToolOutput = model.ToolOutputText(outText, errText)
 				}
 			}
 			if strings.TrimSpace(text) != "" {
@@ -301,6 +302,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 						ToolName:    b.Name,
 						ToolVerb:    verb,
 						ToolSummary: model.SummarizeToolCall(b.Name, b.Input, "", ""),
+						ToolInput:   model.ToolInputText(b.Input),
 						Model:       m.Model,
 						Timestamp:   ts,
 					})

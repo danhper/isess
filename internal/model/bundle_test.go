@@ -82,3 +82,46 @@ func TestAntigravityUnwrapsPromptToolArgsAndInfersWorkspace(t *testing.T) {
 		t.Fatalf("expected run_command tool message")
 	}
 }
+
+func TestToolInputText(t *testing.T) {
+	in := []byte(`{"old_string":"a@b","file_path":"/x/cfg","edits":[{"new_string":"Daniel"}],"n":3,"replace_all":true}`)
+	got := model.ToolInputText(in)
+	want := "Daniel\n/x/cfg\na@b"
+	if got != want {
+		t.Fatalf("ToolInputText = %q, want %q", got, want)
+	}
+	if model.ToolInputText(nil) != "" || model.ToolInputText([]byte("not json")) != "" {
+		t.Fatal("expected empty text for empty or invalid input")
+	}
+}
+
+func TestFinalizeBundleKeepToolText(t *testing.T) {
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolSummary: "Bash(ls)", ToolInput: "ls -la", ToolOutput: "a.txt"}}
+	sess := &model.Session{Agent: "claude", NativeID: "s"}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{}).Messages[0].ToolInput; got != "" {
+		t.Fatalf("tool input kept without KeepToolInput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolInput: true}).Messages[0].ToolInput; got != "ls -la" {
+		t.Fatalf("tool input dropped with KeepToolInput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolInput: true}).Messages[0].ToolOutput; got != "" {
+		t.Fatalf("tool output kept without KeepToolOutput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true}).Messages[0].ToolOutput; got != "a.txt" {
+		t.Fatalf("tool output dropped with KeepToolOutput: %q", got)
+	}
+}
+
+func TestFinalizeBundleMaxToolOutputBytes(t *testing.T) {
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolOutput: strings.Repeat("x", 5000)}}
+	sess := &model.Session{Agent: "claude", NativeID: "s"}
+	out := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true, MaxToolOutputBytes: 1000}).Messages[0].ToolOutput
+	if !strings.HasPrefix(out, strings.Repeat("x", 1000)+"\n") || strings.Count(out, "x") != 1000 {
+		t.Fatalf("output not capped at 1000 bytes: len=%d", len(out))
+	}
+	// max_message_bytes still bounds a larger tool output cap.
+	out = model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true, MaxToolOutputBytes: 4000, MaxMessageBytes: 2000}).Messages[0].ToolOutput
+	if strings.Count(out, "x") != 2000 {
+		t.Fatalf("output not capped by max_message_bytes: %d", strings.Count(out, "x"))
+	}
+}

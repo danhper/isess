@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +171,94 @@ func TestStoreAccountFiltersAndNoSync(t *testing.T) {
 	}
 	if stats.ByAccount["work"] != 1 || stats.ByAccount["personal"] != 1 {
 		t.Fatalf("unexpected Stats.ByAccount: %+v", stats.ByAccount)
+	}
+}
+
+func TestStoreSearchesFullToolInput(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// The interesting part of the command sits far past the 180-byte summary cut.
+	input := []byte(`{"command":"S=/tmp/` + strings.Repeat("x", 300) + `; git config --global user.email ghostauthor@example"}`)
+	summary := model.SummarizeToolCall("Bash", input, "", "")
+	if strings.Contains(summary, "ghostauthor") {
+		t.Fatalf("test setup: summary unexpectedly holds the tail: %q", summary)
+	}
+	now := time.Date(2026, 12, 10, 13, 6, 0, 0, time.UTC).UnixMilli()
+	b := &model.SessionBundle{
+		V:         model.BundleVersion,
+		Op:        model.OpUpsert,
+		SessionID: "claude_code:tool-input",
+		Session: &model.Session{
+			ID: "claude_code:tool-input", Agent: "claude_code", NativeID: "tool-input",
+			MachineID: "mach-a", StartedAt: now, UpdatedAt: now, MessageCount: 1,
+		},
+		Messages: []model.Message{{
+			Seq: 1, Role: "tool", ToolName: "Bash", ToolSummary: summary,
+			ToolInput: model.ToolInputText(input), ToolOutput: "line1\nline2\nline3\nline4\nline5 deepoutputmarker",
+			Timestamp: now,
+		}},
+	}
+	b.Session.ContentHash = model.ComputeHash(b)
+	if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+
+	hits, err := st.Search(ctx, SearchQuery{Query: "ghostauthor"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 hit on text past the summary cut, got %d", len(hits))
+	}
+	if hits, err := st.Search(ctx, SearchQuery{Query: "deepoutputmarker"}); err != nil || len(hits) != 1 {
+		t.Fatalf("expected 1 hit on tool output past the summary's 4 lines, got %d (err=%v)", len(hits), err)
+	}
+	msgs, err := st.GetMessages(ctx, "claude_code:tool-input")
+	if err != nil || len(msgs) != 1 || !strings.Contains(msgs[0].ToolInput, "ghostauthor") ||
+		!strings.Contains(msgs[0].ToolOutput, "deepoutputmarker") {
+		t.Fatalf("GetMessages did not round-trip ToolInput/ToolOutput: %+v err=%v", msgs, err)
+	}
+}
+
+func TestOpenAddsToolInputToVersion1Database(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "index.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+			content TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', tool_name TEXT NOT NULL DEFAULT '',
+			tool_verb TEXT NOT NULL DEFAULT '', tool_summary TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+			timestamp INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(session_id, seq))`,
+		`CREATE TABLE ingest_cursors (collector TEXT NOT NULL, source_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+			updated_at INTEGER NOT NULL, PRIMARY KEY (collector, source_key))`,
+		`INSERT INTO ingest_cursors VALUES ('claude', 'a.jsonl', 'fp', 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("seeding v1 db: %v", err)
+		}
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open v1 db: %v", err)
+	}
+	defer st.Close()
+	// Upgrading must not force a full reparse: tool input is opt-in.
+	if fp, ok, err := st.GetCursor(ctx, "claude", "a.jsonl"); err != nil || !ok || fp != "fp" {
+		t.Fatalf("cursor changed by upgrade: fp=%q ok=%v err=%v", fp, ok, err)
+	}
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name IN ('tool_input', 'tool_output')`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("tool text columns missing after upgrade: n=%d err=%v", n, err)
 	}
 }

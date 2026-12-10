@@ -109,6 +109,8 @@ type Message struct {
 	ToolName     string `json:"tool_name,omitempty"`
 	ToolVerb     string `json:"tool_verb,omitempty"`
 	ToolSummary  string `json:"tool_summary,omitempty"`
+	ToolInput    string `json:"tool_input,omitempty"`  // every string argument of the tool call, for full-text search
+	ToolOutput   string `json:"tool_output,omitempty"` // full result (or error) text of the tool call, for full-text search
 	Model        string `json:"model,omitempty"`
 	Timestamp    int64  `json:"timestamp,omitempty"` // unix ms
 	InputTokens  int64  `json:"input_tokens,omitempty"`
@@ -132,6 +134,13 @@ type FinalizeOptions struct {
 	Account         string
 	NoSync          bool
 	MaxMessageBytes int
+	// KeepToolInput keeps Message.ToolInput; when false it is dropped so it is
+	// neither stored, indexed, nor synced.
+	KeepToolInput bool
+	// KeepToolOutput does the same for Message.ToolOutput.
+	KeepToolOutput bool
+	// MaxToolOutputBytes caps a kept ToolOutput; 0 means MaxMessageBytes.
+	MaxToolOutputBytes int
 }
 
 var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}`)
@@ -142,6 +151,11 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 	maxBytes := opts.MaxMessageBytes
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024
+	}
+
+	maxOutputBytes := maxBytes
+	if opts.MaxToolOutputBytes > 0 {
+		maxOutputBytes = min(opts.MaxToolOutputBytes, maxBytes)
 	}
 
 	s := *sess
@@ -192,6 +206,16 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 		m.Content = sanitizeText(m.Content, maxBytes)
 		m.Thinking = sanitizeText(m.Thinking, maxBytes)
 		m.ToolSummary = sanitizeText(m.ToolSummary, min(maxBytes, 4096))
+		if opts.KeepToolInput {
+			m.ToolInput = sanitizeText(m.ToolInput, maxBytes)
+		} else {
+			m.ToolInput = ""
+		}
+		if opts.KeepToolOutput {
+			m.ToolOutput = sanitizeText(m.ToolOutput, maxOutputBytes)
+		} else {
+			m.ToolOutput = ""
+		}
 		if m.Content == "" && m.Thinking == "" && m.ToolSummary == "" && m.ToolName == "" {
 			continue
 		}
@@ -275,6 +299,50 @@ func SummarizeToolCall(name string, input json.RawMessage, outputText, errText s
 		parts = append(parts, truncateUTF8(firstLines(outputText, 4), 400))
 	}
 	return strings.Join(parts, " -> ")
+}
+
+// ToolInputText flattens every string value of a JSON tool input (in key order,
+// recursing into objects and arrays) into newline-separated text. Unlike
+// ExtractKeyToolArg it keeps the full command, file content, or edit text, so
+// that searches can match anything an agent ran or wrote.
+func ToolInputText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return ""
+	}
+	var parts []string
+	var walk func(any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			if t = strings.TrimSpace(t); t != "" {
+				parts = append(parts, t)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			keys := make([]string, 0, len(t))
+			for k := range t {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(t[k])
+			}
+		}
+	}
+	walk(v)
+	return strings.Join(parts, "\n")
+}
+
+// ToolOutputText joins a tool call's result and error text.
+func ToolOutputText(outputText, errText string) string {
+	return strings.TrimSpace(strings.TrimSpace(outputText) + "\n" + strings.TrimSpace(errText))
 }
 
 // ExtractKeyToolArg pulls the most descriptive string argument from a JSON tool input.
