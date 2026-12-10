@@ -141,3 +141,21 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 		t.Fatalf("expected validation error for unknown agent")
 	}
 }
+
+func TestAntigravityWatchDirsExpandOrcaContainer(t *testing.T) {
+	container := filepath.Join(t.TempDir(), "orca", "agy-sessions")
+	brain := filepath.Join(container, "abc", "brain")
+	if err := os.MkdirAll(brain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rs := ResolvedSource{Agent: vendors.Antigravity, AntigravityRoots: []string{container}}
+	got := map[string]bool{}
+	for _, d := range rs.WatchDirs() {
+		got[d] = true
+	}
+	for _, want := range []string{container, filepath.Join(container, "abc"), brain} {
+		if !got[want] {
+			t.Fatalf("WatchDirs missing %s: %v", want, rs.WatchDirs())
+		}
+	}
+}

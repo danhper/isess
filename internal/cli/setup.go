@@ -18,6 +18,7 @@ import (
 	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
 	"github.com/danhper/indexed-sessions/internal/sync/backend"
 	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/indexed-sessions/sessions/agytranscript"
 	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 	"github.com/spf13/cobra"
@@ -102,7 +103,8 @@ Important rules:
     cursor       root dir (~/.cursor, ~/.cursor.personal), .../projects,
                  Cursor user-data dir, or a state.vscdb file path
     antigravity  app-data roots containing brain/ (e.g. ~/.gemini/antigravity,
-                 ~/.gemini/antigravity-cli)
+                 ~/.gemini/antigravity-cli), or a directory of such roots like
+                 Orca's ~/.config/orca/agy-sessions (subdirs found at scan time)
 - sync = false prevents future pushes for that source. It does not delete
   sessions that were already pushed before sync = false was enabled.
 - Multi-machine consistency: Use the same ` + "`name`" + ` values across computers so
@@ -197,8 +199,9 @@ When configuring isess on behalf of a user:
    ` + "`isess status`" + ` (and ` + "`isess encryption status`" + ` if sync is configured) before editing anything.
 2. Before writing ` + "`[[index.sources]]`" + `, note EVERY path listed under
    "Detected local agent sources" in ` + "`isess status`" + ` — especially Cursor IDE's
-   ` + "`state.vscdb`" + ` and any Orca ` + "`agy-sessions/*`" + ` Antigravity roots — because adding
-   ` + "`[[index.sources]]`" + ` disables default auto-discovery. Also check for sibling
+   ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` Antigravity directory — because adding
+   ` + "`[[index.sources]]`" + ` disables default auto-discovery. List ` + "`agy-sessions`" + ` itself,
+   not its per-session subdirectories, so sessions Orca creates later are found. Also check for sibling
    account directories (~/.claude*, ~/.codex*, ~/.cursor*, ~/.gemini/antigravity*)
    and env vars ($CLAUDE_CONFIG_DIR, $CODEX_HOME). Confirm with the user which
    directories are active accounts (skip backups like ~/.claude.bak) and whether
@@ -845,31 +848,13 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 	}
 	addUniqueFile(&primaryCursorPaths, cursorIDEStore)
 
-	// Detect Antigravity roots (~/.gemini/antigravity, ~/.gemini/antigravity-cli, Orca agy-sessions/*).
+	// Detect Antigravity roots (~/.gemini/antigravity, ~/.gemini/antigravity-cli,
+	// Orca agy-sessions). Orca creates one subdirectory per launched session, so
+	// the agy-sessions container itself is recorded; it is expanded at scan time.
 	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity"))
 	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity-cli"))
-	var orcaBases []string
-	if goos == "darwin" {
-		orcaBases = append(orcaBases, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
-	} else {
-		if getenv != nil {
-			if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
-				orcaBases = append(orcaBases, filepath.Join(xdg, "orca", "agy-sessions"))
-			}
-		}
-		orcaBases = append(orcaBases,
-			filepath.Join(home, ".local", "share", "orca", "agy-sessions"),
-			filepath.Join(home, ".config", "orca", "agy-sessions"),
-		)
-	}
-	for _, base := range orcaBases {
-		if subs, err := os.ReadDir(base); err == nil {
-			for _, sub := range subs {
-				if sub.IsDir() {
-					addUniqueDir(&agyDirs, filepath.Join(base, sub.Name()))
-				}
-			}
-		}
+	for _, base := range agytranscript.OrcaContainerDirs(home, goos, getenv) {
+		addUniqueDir(&agyDirs, base)
 	}
 
 	sort.Strings(claudeDirs)

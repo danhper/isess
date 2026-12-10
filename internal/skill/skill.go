@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/indexed-sessions/sessions/agytranscript"
 	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 )
@@ -203,7 +204,9 @@ func (m *Manager) Targets() []Target {
 					switch {
 					case (base == "antigravity" || base == "antigravity-cli") && parentBase == ".gemini":
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
-					case base == "agy-sessions" || parentBase == "agy-sessions":
+					case base == agytranscript.OrcaContainerName || parentBase == agytranscript.OrcaContainerName:
+						// Orca's agy-sessions (or one of its per-session roots) has no
+						// shared skills dir; Antigravity reads ~/.gemini/config/skills.
 						skillsParent = filepath.Join(home, ".gemini", "config")
 					default:
 						skillsParent = p

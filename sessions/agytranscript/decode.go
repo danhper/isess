@@ -212,42 +212,45 @@ func ReadSummaries(dbPath string) (map[string]Summary, error) {
 	return out, nil
 }
 
-// DefaultRoots returns candidate Antigravity app-data roots that exist on disk.
+// OrcaContainerName is the directory under which Orca keeps one Antigravity
+// app-data root per launched session (e.g. ~/.config/orca/agy-sessions/<hash>).
+const OrcaContainerName = "agy-sessions"
+
+// OrcaContainerDirs returns the candidate Orca agy-sessions container
+// directories for goos (they may not exist on disk).
+func OrcaContainerDirs(home, goos string, getenv func(string) string) []string {
+	if home == "" {
+		return nil
+	}
+	if goos == "darwin" {
+		return []string{filepath.Join(home, "Library", "Application Support", "orca", OrcaContainerName)}
+	}
+	var out []string
+	if getenv != nil {
+		if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
+			out = append(out, filepath.Join(xdg, "orca", OrcaContainerName))
+		}
+	}
+	return append(out,
+		filepath.Join(home, ".local", "share", "orca", OrcaContainerName),
+		filepath.Join(home, ".config", "orca", OrcaContainerName),
+	)
+}
+
+// DefaultRoots returns candidate Antigravity roots that exist on disk. Orca
+// agy-sessions containers are returned as-is (not their per-session
+// subdirectories) so that sessions Orca creates later are still found;
+// Discover and ExpandRoots expand them at scan time.
 func DefaultRoots() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
-	var candidates []string
-	candidates = append(candidates,
+	candidates := []string{
 		filepath.Join(home, ".gemini", "antigravity"),
 		filepath.Join(home, ".gemini", "antigravity-cli"),
-	)
-
-	var orcaBases []string
-	switch runtime.GOOS {
-	case "darwin":
-		orcaBases = append(orcaBases, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
-	case "linux":
-		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-			orcaBases = append(orcaBases, filepath.Join(xdg, "orca", "agy-sessions"))
-		}
-		orcaBases = append(orcaBases,
-			filepath.Join(home, ".local", "share", "orca", "agy-sessions"),
-			filepath.Join(home, ".config", "orca", "agy-sessions"),
-		)
 	}
-	for _, base := range orcaBases {
-		entries, err := os.ReadDir(base)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if e.IsDir() {
-				candidates = append(candidates, filepath.Join(base, e.Name()))
-			}
-		}
-	}
+	candidates = append(candidates, OrcaContainerDirs(home, runtime.GOOS, os.Getenv)...)
 
 	var roots []string
 	seen := map[string]bool{}
@@ -265,6 +268,75 @@ func DefaultRoots() []string {
 	return roots
 }
 
+// IsDataRoot reports whether dir looks like an Antigravity app-data root
+// itself (it has brain/ or conversation_summaries.db).
+func IsDataRoot(dir string) bool {
+	if info, err := os.Stat(filepath.Join(dir, "brain")); err == nil && info.IsDir() {
+		return true
+	}
+	if info, err := os.Stat(filepath.Join(dir, "conversation_summaries.db")); err == nil && !info.IsDir() {
+		return true
+	}
+	return false
+}
+
+// IsContainer reports whether dir holds per-session Antigravity roots rather
+// than being one: an Orca agy-sessions directory, or any existing directory
+// that is not a data root but has a child that is.
+func IsContainer(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() || IsDataRoot(dir) {
+		return false
+	}
+	if filepath.Base(filepath.Clean(dir)) == OrcaContainerName {
+		return true
+	}
+	return len(containerChildren(dir)) > 0
+}
+
+func containerChildren(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		child := filepath.Join(dir, e.Name())
+		if IsDataRoot(child) {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
+// ExpandRoots replaces each container in roots (see IsContainer) with the
+// data roots currently inside it. Other paths are kept unchanged. The result
+// is cleaned and de-duplicated, preserving order.
+func ExpandRoots(roots []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, r := range roots {
+		if IsContainer(r) {
+			for _, child := range containerChildren(r) {
+				add(child)
+			}
+			continue
+		}
+		add(r)
+	}
+	return out
+}
+
 // DiscoveredConversation represents one Antigravity conversation found on disk.
 type DiscoveredConversation struct {
 	ConversationID string
@@ -276,11 +348,13 @@ type DiscoveredConversation struct {
 }
 
 // Discover scans roots (or DefaultRoots() when empty) for Antigravity
-// conversations modified at or after since.
+// conversations modified at or after since. Containers such as Orca's
+// agy-sessions directory are expanded to their per-session roots on each call.
 func Discover(roots []string, since time.Time) ([]DiscoveredConversation, error) {
 	if len(roots) == 0 {
 		roots = DefaultRoots()
 	}
+	roots = ExpandRoots(roots)
 	var out []DiscoveredConversation
 	seen := map[string]bool{}
 	for _, root := range roots {
