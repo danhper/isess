@@ -751,3 +751,101 @@ func TestSetupFlagValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusShowsConfigPathAndUnconfiguredCandidates(t *testing.T) {
+	home := t.TempDir()
+	isolateSetupEnv(t, home)
+
+	workDir := filepath.Join(home, ".claude")
+	personalDir := filepath.Join(home, ".claude.personal")
+	for _, d := range []string{
+		filepath.Join(workDir, "projects"),
+		filepath.Join(personalDir, "projects"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfgPath := filepath.Join(home, ".config", "isess", "config.toml")
+	dbPath := filepath.Join(home, "index.db")
+
+	runStatus := func(extraArgs ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		args := append([]string{"--config", cfgPath, "--db", dbPath, "status"}, extraArgs...)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// Before config exists: reports config path as not created and surfaces ~/.claude.personal.
+	out, err := runStatus()
+	if err != nil {
+		t.Fatalf("status before config: %v", err)
+	}
+	for _, want := range []string{
+		"Config:    " + cfgPath + " (not created yet)",
+		"Additional detected agent directories (not configured):",
+		personalDir,
+		"(suggested name: personal)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in status output:\n%s", want, out)
+		}
+	}
+
+	// JSON output exposes config_path, config_exists=false, and detected_candidates.
+	jsonOut, err := runStatus("--json")
+	if err != nil {
+		t.Fatalf("status --json: %v", err)
+	}
+	var payload struct {
+		ConfigPath         string            `json:"config_path"`
+		ConfigExists       bool              `json:"config_exists"`
+		DetectedCandidates []statusCandidate `json:"detected_candidates"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &payload); err != nil {
+		t.Fatalf("unmarshal status --json: %v\n%s", err, jsonOut)
+	}
+	if payload.ConfigPath != cfgPath || payload.ConfigExists {
+		t.Fatalf("unexpected config fields: path=%q exists=%v", payload.ConfigPath, payload.ConfigExists)
+	}
+	if len(payload.DetectedCandidates) != 2 {
+		t.Fatalf("expected 2 detected candidates, got %+v", payload.DetectedCandidates)
+	}
+	var sawWork, sawPersonal bool
+	for _, c := range payload.DetectedCandidates {
+		if len(c.Paths) == 1 && c.Paths[0] == workDir && c.Configured && c.SuggestedName == "work" {
+			sawWork = true
+		}
+		if len(c.Paths) == 1 && c.Paths[0] == personalDir && !c.Configured && c.SuggestedName == "personal" {
+			sawPersonal = true
+		}
+	}
+	if !sawWork || !sawPersonal {
+		t.Fatalf("unexpected detected_candidates: %+v", payload.DetectedCandidates)
+	}
+
+	// Once both accounts are configured, config exists and no unconfigured candidates remain.
+	cfg := config.Default()
+	cfg.Index.Sources = []config.SourceConfig{
+		{Agent: "claude", Name: "work", Paths: []string{workDir}},
+		{Agent: "claude", Name: "personal", Paths: []string{personalDir}},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runStatus()
+	if err != nil {
+		t.Fatalf("status after config: %v", err)
+	}
+	if !strings.Contains(out, "Config:    "+cfgPath+"\n") {
+		t.Fatalf("expected existing config path in status output:\n%s", out)
+	}
+	if strings.Contains(out, "Additional detected agent directories") {
+		t.Fatalf("did not expect unconfigured candidates once all are configured:\n%s", out)
+	}
+}
