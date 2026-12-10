@@ -217,24 +217,24 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 }
 
 type encryptionStatusPayload struct {
-	Enabled             bool                       `json:"enabled"`
-	Method              string                     `json:"method,omitempty"`
-	IdentitySource      string                     `json:"identity_source,omitempty"`
-	IdentityFile        string                     `json:"identity_file,omitempty"`
-	IdentityCommand     []string                   `json:"identity_command,omitempty"`
-	Recipients          []string                   `json:"recipients,omitempty"`
-	DerivedRecipients   []string                   `json:"derived_recipients,omitempty"`
-	CanSelfDecrypt      bool                       `json:"can_self_decrypt,omitempty"`
-	KeyOK               bool                       `json:"key_ok"`
-	KeyError            string                     `json:"key_error,omitempty"`
-	PermissionWarning   string                     `json:"permission_warning,omitempty"`
-	RemoteConfigured    bool                       `json:"remote_configured"`
-	RemoteFormat        string                     `json:"remote_format,omitempty"`
-	RemoteEncryptedObjs int                        `json:"remote_encrypted_objects"`
-	RemotePlaintextObjs int                        `json:"remote_plaintext_objects"`
-	RemoteError         string                     `json:"remote_error,omitempty"`
-	Warnings            []string                   `json:"warnings,omitempty"`
-	Inspection          *agecrypt.StoreInspection  `json:"-"`
+	Enabled             bool                      `json:"enabled"`
+	Method              string                    `json:"method,omitempty"`
+	IdentitySource      string                    `json:"identity_source,omitempty"`
+	IdentityFile        string                    `json:"identity_file,omitempty"`
+	IdentityCommand     []string                  `json:"identity_command,omitempty"`
+	Recipients          []string                  `json:"recipients,omitempty"`
+	DerivedRecipients   []string                  `json:"derived_recipients,omitempty"`
+	CanSelfDecrypt      bool                      `json:"can_self_decrypt,omitempty"`
+	KeyOK               bool                      `json:"key_ok"`
+	KeyError            string                    `json:"key_error,omitempty"`
+	PermissionWarning   string                    `json:"permission_warning,omitempty"`
+	RemoteConfigured    bool                      `json:"remote_configured"`
+	RemoteFormat        string                    `json:"remote_format,omitempty"`
+	RemoteEncryptedObjs int                       `json:"remote_encrypted_objects"`
+	RemotePlaintextObjs int                       `json:"remote_plaintext_objects"`
+	RemoteError         string                    `json:"remote_error,omitempty"`
+	Warnings            []string                  `json:"warnings,omitempty"`
+	Inspection          *agecrypt.StoreInspection `json:"-"`
 }
 
 func gatherEncryptionStatus(ctx context.Context, cfg config.Config) encryptionStatusPayload {
