@@ -89,7 +89,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	watched := watchDirectories(cfg)
 	watchCount := 0
 	for _, dir := range watched {
-		if err := addWatchTree(watcher, dir, 3); err == nil {
+		if err := addWatchTree(watcher, dir, watchMaxDepth); err == nil {
 			watchCount++
 		}
 	}
@@ -254,8 +254,10 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			// new Orca agy-sessions/<hash> root), watch it and anything already
 			// created beneath it, since nested dirs may exist before we see the event.
 			if ev.Op&fsnotify.Create != 0 {
-				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
-					_ = addWatchTree(watcher, ev.Name, 3)
+				if !shouldSkipWatchDir(filepath.Base(ev.Name)) {
+					if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
+						_ = addWatchTree(watcher, ev.Name, watchMaxDepth)
+					}
 				}
 			}
 			if syncRoot != "" && strings.HasPrefix(filepath.Clean(ev.Name), syncRoot) {
@@ -336,6 +338,21 @@ func watchDirectories(cfg config.Config) []string {
 	return dirs
 }
 
+// watchMaxDepth is deep enough to reach Antigravity's
+// <container>/<hash>/brain/<convID>/.system_generated/logs even when nested
+// directories are created before fsnotify delivers the parent create event.
+const watchMaxDepth = 5
+
+func shouldSkipWatchDir(name string) bool {
+	switch name {
+	case "builtin", "bin", "mcp", "plugin_data", "persistent_terminals",
+		"steps", "chunks", "scratch", ".user_uploaded", "node_modules", ".git":
+		return true
+	default:
+		return false
+	}
+}
+
 func addWatchTree(w *fsnotify.Watcher, root string, maxDepth int) error {
 	baseDepth := strings.Count(filepath.Clean(root), string(filepath.Separator))
 	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
@@ -346,6 +363,9 @@ func addWatchTree(w *fsnotify.Watcher, root string, maxDepth int) error {
 			return nil
 		}
 		depth := strings.Count(filepath.Clean(p), string(filepath.Separator)) - baseDepth
+		if depth > 0 && shouldSkipWatchDir(d.Name()) {
+			return filepath.SkipDir
+		}
 		if depth > maxDepth {
 			return filepath.SkipDir
 		}
