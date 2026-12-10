@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
@@ -29,7 +30,9 @@ the steps below for manual / agent-driven setup.
 
 isess indexes coding-agent sessions from Claude Code, Codex, Cursor (IDE + CLI),
 and Antigravity into a local SQLite + FTS5 database and optionally syncs them
-across machines via a shared folder (iCloud Drive, Syncthing, Dropbox, etc.).
+across machines via a shared folder (iCloud Drive, Syncthing, Dropbox, etc.) or
+any S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, Backblaze B2,
+DigitalOcean Spaces, Wasabi, Tigris, Garage, Ceph, etc.).
 
 ## File Locations
 
@@ -41,8 +44,11 @@ across machines via a shared folder (iCloud Drive, Syncthing, Dropbox, etc.).
 
 ## Standard Setup Steps
 
-1. Initialize config (omit --sync-folder for local-only use):
+1. Initialize config (omit sync flags for local-only use):
      isess init --sync-folder "<path-to-synced-folder>"
+   Or configure S3 / S3-compatible sync:
+     isess init --sync-s3-bucket "<bucket>" --sync-s3-region "us-east-1"
+     isess init --sync-s3-bucket "<bucket>" --sync-s3-endpoint "https://<account>.r2.cloudflarestorage.com" --sync-s3-region "auto" --sync-s3-profile "r2"
 
 2. (Optional) Configure multiple accounts/subscriptions in config.toml
    (see "Multiple Accounts / Subscriptions" below).
@@ -133,9 +139,32 @@ Important rules:
   paths = ["~/.claude.personal"]
 
   [sync]
-  backend           = "folder"  # "" (disabled) or "folder"
+  backend           = "folder"  # "" (disabled), "folder", or "s3"
   folder_path       = "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
   compact_threshold = 25
+
+  # Or use S3 / S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, Backblaze B2, etc.):
+  # [sync]
+  # backend           = "s3"
+  # compact_threshold = 25
+  #
+  # [sync.s3]
+  # bucket                    = "my-isess-sessions"
+  # prefix                    = "isess"                                     # optional key prefix inside bucket
+  # region                    = "auto"                                      # e.g. us-east-1, eu-west-1, auto (R2/Tigris)
+  # endpoint                  = "https://<account>.r2.cloudflarestorage.com" # omit for AWS S3
+  # force_path_style          = true                                        # optional; defaults to true when endpoint is set
+  # profile                   = "r2"                                        # optional ~/.aws/{credentials,config} profile
+  # access_key_id             = ""                                          # optional static access key ID
+  # secret_access_key         = ""                                          # optional static secret key (prefer profile, env, or secret_access_key_command)
+  # secret_access_key_command = ["security", "find-generic-password", "-a", "isess", "-s", "isess-s3-secret", "-w"]
+  #
+  # S3 credentials precedence:
+  #   1. ISESS_S3_ACCESS_KEY_ID / ISESS_S3_SECRET_ACCESS_KEY (+ optional ISESS_S3_SESSION_TOKEN)
+  #   2. [sync.s3] access_key_id + secret_access_key or secret_access_key_command
+  #   3. [sync.s3] profile (~/.aws/credentials and ~/.aws/config, incl. credential_process)
+  #   4. AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (+ optional AWS_SESSION_TOKEN)
+  #   5. AWS_PROFILE / default profile in ~/.aws/credentials and ~/.aws/config
 
   [sync.encryption]
   method           = "age"                                # "" (disabled) or "age"
@@ -307,43 +336,150 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		cfg.MachineName = machineName
 	}
 
-	// Step 2: Cross-machine sync folder
+	// Step 2: Cross-machine sync destination (folder or S3-compatible bucket)
 	currentSync := ""
-	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
-		currentSync = shortenHome(cfg.Sync.FolderPath, deps.homeDir)
+	switch cfg.Sync.Backend {
+	case "folder":
+		if cfg.Sync.FolderPath != "" {
+			currentSync = shortenHome(cfg.Sync.FolderPath, deps.homeDir)
+		}
+	case "s3":
+		if cfg.Sync.S3.Bucket != "" {
+			currentSync = "s3://" + cfg.Sync.S3.Bucket
+			if p := strings.Trim(cfg.Sync.S3.Prefix, "/"); p != "" {
+				currentSync += "/" + p
+			}
+		}
 	}
-	syncPrompt := "Sync folder path (iCloud/Syncthing/Dropbox; Tab completes, Enter to skip, \"none\" to disable)"
+	syncPrompt := "Sync destination (folder path, s3://bucket[/prefix], Tab completes, Enter to skip, \"none\" to disable)"
 	syncVal, err := prompter.PromptLine(syncPrompt, currentSync, syncPathCompleter)
 	if err != nil {
 		return err
 	}
-	switch strings.ToLower(strings.TrimSpace(syncVal)) {
-	case "", "skip":
+	trimmedSync := strings.TrimSpace(syncVal)
+	lowerSync := strings.ToLower(trimmedSync)
+	switch {
+	case lowerSync == "", lowerSync == "skip":
 		// Keep existing value (or disabled if none).
-	case "none", "-", "disable", "off":
+	case lowerSync == "none", lowerSync == "-", lowerSync == "disable", lowerSync == "off":
 		cfg.Sync.Backend = ""
 		cfg.Sync.FolderPath = ""
+		cfg.Sync.S3 = config.S3Config{}
+	case lowerSync == "s3", strings.HasPrefix(lowerSync, "s3://"):
+		bucket, prefix := parseS3URI(trimmedSync)
+		if bucket == "" {
+			bucket = cfg.Sync.S3.Bucket
+		}
+		if bucket == "" {
+			bucket, err = prompter.PromptLine("  S3 bucket name", "", nil)
+			if err != nil {
+				return err
+			}
+			bucket = strings.TrimSpace(bucket)
+		}
+		if bucket == "" {
+			return fmt.Errorf("S3 bucket name cannot be empty")
+		}
+		if !strings.HasPrefix(lowerSync, "s3://") {
+			prefix, err = prompter.PromptLine("  S3 key prefix (optional, e.g. isess)", cfg.Sync.S3.Prefix, nil)
+			if err != nil {
+				return err
+			}
+		}
+		endpoint, err := prompter.PromptLine("  S3 endpoint URL (blank for AWS S3, e.g. https://<acct>.r2.cloudflarestorage.com)", cfg.Sync.S3.Endpoint, nil)
+		if err != nil {
+			return err
+		}
+		defaultRegion := cfg.Sync.S3.Region
+		if defaultRegion == "" {
+			epLower := strings.ToLower(endpoint)
+			if strings.Contains(epLower, "r2.cloudflarestorage.com") || strings.Contains(epLower, "tigris") {
+				defaultRegion = "auto"
+			} else {
+				defaultRegion = "us-east-1"
+			}
+		}
+		region, err := prompter.PromptLine("  S3 region", defaultRegion, nil)
+		if err != nil {
+			return err
+		}
+		profile, err := prompter.PromptLine("  AWS credentials profile (optional, blank for env/default/static keys)", cfg.Sync.S3.Profile, nil)
+		if err != nil {
+			return err
+		}
+		accessKeyID := ""
+		secretAccessKey := ""
+		secretCmd := cfg.Sync.S3.SecretAccessKeyCommand
+		if strings.TrimSpace(profile) == "" {
+			accessKeyID, err = prompter.PromptLine("  S3 access key ID (optional, blank to use env vars or ~/.aws/credentials)", cfg.Sync.S3.AccessKeyID, nil)
+			if err != nil {
+				return err
+			}
+			accessKeyID = strings.TrimSpace(accessKeyID)
+			if accessKeyID != "" {
+				secretPrompt := "  S3 secret access key (blank to keep existing or configure secret_access_key_command later)"
+				secretVal, err := prompter.PromptLine(secretPrompt, "", nil)
+				if err != nil {
+					return err
+				}
+				if strings.TrimSpace(secretVal) != "" {
+					secretAccessKey = strings.TrimSpace(secretVal)
+					secretCmd = nil
+				} else {
+					secretAccessKey = cfg.Sync.S3.SecretAccessKey
+				}
+			} else {
+				secretCmd = nil
+			}
+		} else {
+			secretCmd = nil
+		}
+
+		cfg.Sync.Backend = "s3"
+		cfg.Sync.FolderPath = ""
+		cfg.Sync.S3 = config.S3Config{
+			Bucket:                 bucket,
+			Prefix:                 strings.Trim(strings.TrimSpace(prefix), "/"),
+			Region:                 strings.TrimSpace(region),
+			Endpoint:               strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+			ForcePathStyle:         cfg.Sync.S3.ForcePathStyle,
+			Profile:                strings.TrimSpace(profile),
+			AccessKeyID:            accessKeyID,
+			SecretAccessKey:        secretAccessKey,
+			SecretAccessKeyCommand: secretCmd,
+			SessionToken:           cfg.Sync.S3.SessionToken,
+		}
 	default:
 		cfg.Sync.Backend = "folder"
-		cfg.Sync.FolderPath = syncVal
+		cfg.Sync.FolderPath = trimmedSync
+		cfg.Sync.S3 = config.S3Config{}
 	}
-	syncConfigured := cfg.Sync.Backend != "" && cfg.Sync.FolderPath != ""
+	syncConfigured := cfg.Sync.IsConfigured()
 
 	// Step 2b: Optional age encryption for synced objects
 	var remotePlaintextCount int
 	var remoteRequiresAge bool
 	if syncConfigured {
-		syncAbs := expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)
-		if rawStore, rerr := isync.NewFolderStore(syncAbs); rerr == nil {
-			if insp, ierr := isync.InspectStore(ctx, rawStore); ierr == nil {
+		probeSync := cfg.Sync
+		if probeSync.Backend == "folder" {
+			probeSync.FolderPath = expandHomeWith(probeSync.FolderPath, deps.homeDir)
+		}
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		if rawStore, rerr := isync.OpenRaw(probeCtx, probeSync); rerr == nil {
+			if insp, ierr := isync.InspectStore(probeCtx, rawStore); ierr == nil {
 				remotePlaintextCount = len(insp.PlaintextKeys)
 				remoteRequiresAge = insp.HasFormat && insp.Format.Encryption == "age"
 			}
 		}
+		probeCancel()
 
 		enableEnc := cfg.Sync.Encryption.Enabled()
 		if remoteRequiresAge {
-			fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
+			if cfg.Sync.Backend == "folder" {
+				fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
+			} else {
+				fmt.Fprintln(out, "\nRemote sync store requires age encryption.")
+			}
 			enableEnc = true
 		} else {
 			var err error
@@ -387,7 +523,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				if expandedKey == "" {
 					expandedKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
 				}
-				if config.PathWithinDir(expandedKey, expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)) {
+				if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" && config.PathWithinDir(expandedKey, expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)) {
 					return fmt.Errorf("identity file %s must not be inside sync folder %s", expandedKey, cfg.Sync.FolderPath)
 				}
 				cfg.Sync.Encryption.IdentityFile = expandedKey
@@ -602,7 +738,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		if cfg.Sync.Encryption.Enabled() {
 			encSuffix = fmt.Sprintf(" [encrypted: %s]", cfg.Sync.Encryption.Method)
 		}
-		fmt.Fprintf(out, "  sync:    %s (%s)%s\n", cfg.Sync.Backend, cfg.Sync.FolderPath, encSuffix)
+		fmt.Fprintf(out, "  sync:    %s (%s)%s\n", cfg.Sync.Backend, cfg.Sync.TargetSummary(), encSuffix)
 	} else {
 		fmt.Fprintln(out, "  sync:    disabled")
 	}
@@ -678,17 +814,17 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
 			rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
 
-		if cfg.Sync.Backend != "" && cfg.Sync.FolderPath != "" {
+		if cfg.Sync.IsConfigured() {
 			if cfg.Sync.Encryption.Enabled() && remotePlaintextCount > 0 {
 				doMigrate, merr := prompter.PromptYesNo(
-					fmt.Sprintf("Encrypt %d existing plaintext sync object(s) in remote folder now?", remotePlaintextCount), true)
+					fmt.Sprintf("Encrypt %d existing plaintext sync object(s) in remote store now?", remotePlaintextCount), true)
 				if merr != nil {
 					st.Close()
 					lk.Release()
 					return merr
 				}
 				if doMigrate {
-					if rawStore, rerr := isync.OpenRaw(cfg.Sync); rerr != nil {
+					if rawStore, rerr := isync.OpenRaw(ctx, cfg.Sync); rerr != nil {
 						fmt.Fprintf(out, "  migration skipped: %v\n", rerr)
 					} else if ks, kerr := isync.LoadKeySet(ctx, cfg.Sync.Encryption); kerr != nil {
 						fmt.Fprintf(out, "  migration skipped: %v\n", kerr)
@@ -1010,4 +1146,17 @@ func splitCommaPaths(raw string) []string {
 
 func expandHomeWith(p, home string) string {
 	return config.ExpandPathWith(strings.TrimSpace(p), home)
+}
+
+func parseS3URI(raw string) (bucket, prefix string) {
+	s := strings.TrimSpace(raw)
+	if len(s) < len("s3://") || !strings.EqualFold(s[:5], "s3://") {
+		return "", ""
+	}
+	rest := strings.TrimLeft(s[5:], "/")
+	if rest == "" {
+		return "", ""
+	}
+	b, p, _ := strings.Cut(rest, "/")
+	return strings.TrimSpace(b), strings.Trim(strings.TrimSpace(p), "/")
 }

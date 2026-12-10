@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,27 @@ func (c *Config) validate() error {
 			return fmt.Errorf("index.sources[%d]: paths is required", i)
 		}
 	}
+	switch c.Sync.Backend {
+	case "", "folder", "s3":
+	default:
+		return fmt.Errorf("sync.backend: unsupported backend %q (supported: folder, s3)", c.Sync.Backend)
+	}
+	if c.Sync.Backend == "s3" {
+		if c.Sync.S3.Bucket == "" {
+			return fmt.Errorf("sync.s3.bucket is required when sync.backend = \"s3\"")
+		}
+		if strings.ContainsAny(c.Sync.S3.Bucket, "/\\ \t\r\n") {
+			return fmt.Errorf("sync.s3.bucket %q must be a bucket name without slashes or whitespace (use sync.s3.prefix for key prefixes)", c.Sync.S3.Bucket)
+		}
+		if c.Sync.S3.Endpoint != "" {
+			if err := validateEndpointURL(c.Sync.S3.Endpoint); err != nil {
+				return fmt.Errorf("sync.s3.endpoint: %w", err)
+			}
+		}
+		if c.Sync.S3.SecretAccessKey != "" && len(c.Sync.S3.SecretAccessKeyCommand) > 0 {
+			return fmt.Errorf("sync.s3: cannot set both secret_access_key and secret_access_key_command")
+		}
+	}
 	switch c.Sync.Encryption.Method {
 	case "", "age":
 	default:
@@ -34,6 +56,24 @@ func (c *Config) validate() error {
 			return fmt.Errorf("sync.encryption.identity_file (%s) must not be inside sync.folder_path (%s)",
 				c.Sync.Encryption.IdentityFile, c.Sync.FolderPath)
 		}
+	}
+	return nil
+}
+
+func validateEndpointURL(raw string) error {
+	candidate := raw
+	if !strings.Contains(candidate, "://") {
+		candidate = "https://" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil {
+		return fmt.Errorf("invalid URL %q: %w", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("unsupported scheme %q (use http or https)", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("missing host in %q", raw)
 	}
 	return nil
 }
