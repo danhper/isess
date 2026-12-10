@@ -748,12 +748,13 @@ func newDaemonCmd(flags *appFlags) *cobra.Command {
 func newServiceCmd(flags *appFlags) *cobra.Command {
 	svc := &cobra.Command{
 		Use:   "service",
-		Short: "Install, uninstall, or inspect the OS background service (launchd / systemd)",
+		Short: "Install, uninstall, restart, or inspect the OS background service (launchd / systemd)",
 	}
 	svc.AddCommand(
 		&cobra.Command{
 			Use:   "install",
 			Short: "Install and start the background user service",
+			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				cfg, err := flags.loadConfig()
 				if err != nil {
@@ -770,6 +771,7 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 		&cobra.Command{
 			Use:   "uninstall",
 			Short: "Stop and remove the background user service",
+			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				if err := daemon.UninstallService(); err != nil {
 					return err
@@ -779,8 +781,22 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 			},
 		},
 		&cobra.Command{
+			Use:   "restart",
+			Short: "Restart the background user service",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				p, err := daemon.RestartService()
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(ensureStdout(cmd), "Restarted service: %s\n", p)
+				return nil
+			},
+		},
+		&cobra.Command{
 			Use:   "status",
 			Short: "Show background service status",
+			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				s, err := daemon.ServiceStatus()
 				if err != nil {
