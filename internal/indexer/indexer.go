@@ -125,13 +125,14 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 		rep.Discovered += len(found)
 
 		finOpts := model.FinalizeOptions{
-			MachineID:       cfg.MachineID,
-			MachineName:     cfg.MachineName,
-			Account:         src.Account,
-			NoSync:          !src.SyncEnabled,
-			MaxMessageBytes: cfg.Index.MaxMessageBytes,
-			KeepToolInput:   cfg.Index.IndexToolInput,
-			KeepToolOutput:  cfg.Index.IndexToolOutput,
+			MachineID:          cfg.MachineID,
+			MachineName:        cfg.MachineName,
+			Account:            src.Account,
+			NoSync:             !src.SyncEnabled,
+			MaxMessageBytes:    cfg.Index.MaxMessageBytes,
+			KeepToolInput:      cfg.Index.IndexToolInput,
+			KeepToolOutput:     cfg.Index.IndexToolOutput,
+			MaxToolOutputBytes: cfg.Index.MaxToolOutputBytes,
 		}
 
 		for _, ds := range found {

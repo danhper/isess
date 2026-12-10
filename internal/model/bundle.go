@@ -139,6 +139,8 @@ type FinalizeOptions struct {
 	KeepToolInput bool
 	// KeepToolOutput does the same for Message.ToolOutput.
 	KeepToolOutput bool
+	// MaxToolOutputBytes caps a kept ToolOutput; 0 means MaxMessageBytes.
+	MaxToolOutputBytes int
 }
 
 var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}`)
@@ -149,6 +151,11 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 	maxBytes := opts.MaxMessageBytes
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024
+	}
+
+	maxOutputBytes := maxBytes
+	if opts.MaxToolOutputBytes > 0 {
+		maxOutputBytes = min(opts.MaxToolOutputBytes, maxBytes)
 	}
 
 	s := *sess
@@ -205,7 +212,7 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 			m.ToolInput = ""
 		}
 		if opts.KeepToolOutput {
-			m.ToolOutput = sanitizeText(m.ToolOutput, maxBytes)
+			m.ToolOutput = sanitizeText(m.ToolOutput, maxOutputBytes)
 		} else {
 			m.ToolOutput = ""
 		}

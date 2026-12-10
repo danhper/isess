@@ -111,3 +111,17 @@ func TestFinalizeBundleKeepToolText(t *testing.T) {
 		t.Fatalf("tool output dropped with KeepToolOutput: %q", got)
 	}
 }
+
+func TestFinalizeBundleMaxToolOutputBytes(t *testing.T) {
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolOutput: strings.Repeat("x", 5000)}}
+	sess := &model.Session{Agent: "claude", NativeID: "s"}
+	out := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true, MaxToolOutputBytes: 1000}).Messages[0].ToolOutput
+	if !strings.HasPrefix(out, strings.Repeat("x", 1000)+"\n") || strings.Count(out, "x") != 1000 {
+		t.Fatalf("output not capped at 1000 bytes: len=%d", len(out))
+	}
+	// max_message_bytes still bounds a larger tool output cap.
+	out = model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true, MaxToolOutputBytes: 4000, MaxMessageBytes: 2000}).Messages[0].ToolOutput
+	if strings.Count(out, "x") != 2000 {
+		t.Fatalf("output not capped by max_message_bytes: %d", strings.Count(out, "x"))
+	}
+}

@@ -124,6 +124,7 @@ Important rules:
                              # edit text); roughly doubles the DB
   index_tool_output  = false # also search every tool call's full output (command output, file reads,
                              # search results); much larger still
+  max_tool_output_bytes = 8192 # per-call cap on stored tool output (max_message_bytes still applies)
                              # After enabling either, run ` + "`isess index --full`" + `.
   max_message_bytes  = 65536
   include_agent_runs = false

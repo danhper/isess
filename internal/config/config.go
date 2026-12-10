@@ -61,16 +61,24 @@ func (s SourceConfig) SyncEnabled() bool {
 	return s.Sync == nil || *s.Sync
 }
 
+// DefaultMaxToolOutputBytes is the default per-call cap on stored tool output.
+// Most useful matches sit near the start of an output, and on a real index an
+// 8 KiB cap keeps ~70% of the output text.
+const DefaultMaxToolOutputBytes = 8 * 1024
+
 // IndexConfig controls local session collection and FTS indexing.
 type IndexConfig struct {
-	Agents           []string       `toml:"agents,omitempty"`
-	IndexThinking    bool           `toml:"index_thinking"`
-	IndexToolInput   bool           `toml:"index_tool_input"`
-	IndexToolOutput  bool           `toml:"index_tool_output"`
-	MaxMessageBytes  int            `toml:"max_message_bytes"`
-	IncludeAgentRuns bool           `toml:"include_agent_runs"`
-	ExcludePaths     []string       `toml:"exclude_paths,omitempty"`
-	Sources          []SourceConfig `toml:"sources,omitempty"`
+	Agents          []string `toml:"agents,omitempty"`
+	IndexThinking   bool     `toml:"index_thinking"`
+	IndexToolInput  bool     `toml:"index_tool_input"`
+	IndexToolOutput bool     `toml:"index_tool_output"`
+	MaxMessageBytes int      `toml:"max_message_bytes"`
+	// MaxToolOutputBytes caps each stored tool output (index_tool_output);
+	// max_message_bytes still applies on top.
+	MaxToolOutputBytes int            `toml:"max_tool_output_bytes"`
+	IncludeAgentRuns   bool           `toml:"include_agent_runs"`
+	ExcludePaths       []string       `toml:"exclude_paths,omitempty"`
+	Sources            []SourceConfig `toml:"sources,omitempty"`
 }
 
 // EncryptionConfig configures optional client-side encryption for synced objects.
@@ -207,7 +215,8 @@ func Default() Config {
 		MachineName: host,
 		DBPath:      DefaultDBPath(),
 		Index: IndexConfig{
-			MaxMessageBytes: 64 * 1024,
+			MaxMessageBytes:    64 * 1024,
+			MaxToolOutputBytes: DefaultMaxToolOutputBytes,
 		},
 		Sync: SyncConfig{
 			CompactThreshold: 25,
@@ -336,6 +345,9 @@ func (c *Config) normalize() {
 	}
 	if c.Index.MaxMessageBytes <= 0 {
 		c.Index.MaxMessageBytes = 64 * 1024
+	}
+	if c.Index.MaxToolOutputBytes <= 0 {
+		c.Index.MaxToolOutputBytes = DefaultMaxToolOutputBytes
 	}
 	c.Index.ExcludePaths = cleanExpandedPaths(c.Index.ExcludePaths)
 	if len(c.Index.Sources) > 0 {
