@@ -266,6 +266,7 @@ func TestManagerMultiAccountSources(t *testing.T) {
 			{Agent: "antigravity", Name: "work", Paths: []string{
 				filepath.Join(home, ".gemini", "antigravity"),
 				filepath.Join(home, ".gemini", "antigravity-cli"),
+				filepath.Join(home, ".config", "orca", "agy-sessions", "deadbeef"),
 			}},
 		},
 	}
@@ -319,7 +320,7 @@ func TestManagerMultiAccountSources(t *testing.T) {
 	}
 }
 
-func TestManagerSkipsOrcaAgyContainer(t *testing.T) {
+func TestManagerOrcaAgyContainerSharesGeminiTarget(t *testing.T) {
 	home := t.TempDir()
 	container := filepath.Join(home, ".config", "orca", "agy-sessions")
 	if err := os.MkdirAll(container, 0o755); err != nil {

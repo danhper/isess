@@ -49,19 +49,24 @@ across machines via a shared folder (iCloud Drive, Syncthing, Dropbox, etc.).
 2. (Optional) Configure multiple accounts/subscriptions in config.toml
    (see "Multiple Accounts / Subscriptions" below).
 
-3. Verify detected local agent directories:
+3. (Optional, recommended with cloud sync) Enable client-side age encryption
+   (see "Sync Encryption (age)" below). If joining an existing sync folder,
+   check ` + "`isess encryption status`" + ` first — if the remote store requires age,
+   import the existing key rather than generating a new one.
+
+4. Verify detected local agent directories:
      isess status
 
-4. Install the isess Agent Skill (SKILL.md) into configured agents/accounts:
+5. Install the isess Agent Skill (SKILL.md) into configured agents/accounts:
      isess skill install --all
    (or target specific agents/accounts, e.g. ` + "`isess skill install --agent claude,codex`" + `
    or ` + "`isess skill install --agent claude/personal`" + `)
 
-5. Run initial index and sync:
+6. Run initial index and sync:
      isess index
      isess sync    # only if [sync] is configured
 
-6. Install and start the background auto-indexer/sync service (launchd / systemd):
+7. Install and start the background auto-indexer/sync service (launchd / systemd):
      isess service install
 
 ## Multiple Accounts / Subscriptions
@@ -163,6 +168,11 @@ while keeping the local SQLite DB (` + "`index.db`" + `) unencrypted for fast FT
   # Or reuse an existing age key or unencrypted SSH key:
   isess encryption init --identity-file ~/.ssh/id_ed25519
 
+  # Copy/import an existing key onto another machine over SSH or from a password manager:
+  isess encryption export | ssh other-host 'isess encryption init --keychain --import-stdin'
+  # (Or omit --keychain to write a 0600 ~/.config/indexed-sessions/age.key file on
+  # headless Linux or macOS over SSH when the remote login keychain is locked.)
+
   # Encrypt all existing plaintext sync files across all machines and mark format.json:
   isess encryption migrate
 
@@ -177,23 +187,37 @@ Notes:
 - Passphrase-protected SSH keys cannot be decrypted non-interactively by ` + "`isess daemon`" + `
   (` + "`age`" + ` cannot decrypt via ` + "`ssh-agent`" + `); use a dedicated age key file (` + "`0600`" + `)
   or ` + "`identity_command`" + ` (OS keychain).
-- Restart the background service (` + "`isess service install`" + `) after changing encryption config.
+- When migrating a machine that already has a running daemon, restart the service
+  (` + "`isess service install`" + `) right after enabling encryption and then verify
+  ` + "`isess encryption status`" + ` reports ` + "`plaintext=0`" + ` (re-run ` + "`isess encryption migrate`" + `
+  if an older daemon pushed any stray plaintext files before restarting).
 
 ## Notes for Coding Agents Setting Up isess
 
 When configuring isess on behalf of a user:
 1. Inspect existing config (~/.config/indexed-sessions/config.toml) and run
-   ` + "`isess status`" + ` before editing anything.
-2. To find multiple subscriptions/accounts, check for sibling directories such
-   as ~/.claude*, ~/.codex*, ~/.cursor*, and env vars ($CLAUDE_CONFIG_DIR,
-   $CODEX_HOME). Confirm with the user which directories are active accounts
-   (skip backups like ~/.claude.bak) and whether any account should use
-   ` + "`sync = false`" + `.
-3. After updating config.toml, always run:
-     isess status          # confirm every source path is detected
-     isess skill install   # install/update SKILL.md into all configured accounts
-     isess index           # index newly configured sources
-     isess service install # restart the background service so fsnotify watches new dirs
+   ` + "`isess status`" + ` (and ` + "`isess encryption status`" + ` if sync is configured) before editing anything.
+2. Before writing ` + "`[[index.sources]]`" + `, note EVERY path listed under
+   "Detected local agent sources" in ` + "`isess status`" + ` — especially Cursor IDE's
+   ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` Antigravity directory — because adding
+   ` + "`[[index.sources]]`" + ` disables default auto-discovery. List ` + "`agy-sessions`" + ` itself,
+   not its per-session subdirectories, so sessions Orca creates later are found. Also check for sibling
+   account directories (~/.claude*, ~/.codex*, ~/.cursor*, ~/.gemini/antigravity*)
+   and env vars ($CLAUDE_CONFIG_DIR, $CODEX_HOME). Confirm with the user which
+   directories are active accounts (skip backups like ~/.claude.bak) and whether
+   any account should use ` + "`sync = false`" + `.
+3. If [sync] is configured, check ` + "`isess encryption status`" + ` and ask the user
+   whether to enable or import age encryption (` + "`--keychain`" + ` vs 0600 key file, and
+   whether to back up the key to their password manager). On a second machine
+   joining an already-encrypted sync folder, import the existing key via
+   ` + "`--import-stdin`" + ` instead of generating a new one.
+4. After updating config.toml, always run:
+     isess status              # confirm every source path is detected
+     isess skill install --all # non-interactive (bare ` + "`skill install`" + ` prompts)
+     isess index               # use ` + "`--agent <agent> --full`" + ` to backfill newly added account names
+     isess service install     # restart daemon so it watches new dirs & uses updated encryption config
+     isess encryption migrate  # if migrating existing plaintext sync files; confirm plaintext=0
+     isess sync                # if [sync] is configured
 `
 
 type setupDeps struct {

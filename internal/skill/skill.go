@@ -200,13 +200,15 @@ func (m *Manager) Targets() []Target {
 					}
 				case vendors.Antigravity:
 					base := filepath.Base(p)
-					if (base == "antigravity" || base == "antigravity-cli") && filepath.Base(filepath.Dir(p)) == ".gemini" {
+					parentBase := filepath.Base(filepath.Dir(p))
+					switch {
+					case (base == "antigravity" || base == "antigravity-cli") && parentBase == ".gemini":
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
-					} else if base == agytranscript.OrcaContainerName {
-						// Orca's agy-sessions holds one root per session; there is no
-						// shared skills directory to install into.
-						continue
-					} else {
+					case base == agytranscript.OrcaContainerName || parentBase == agytranscript.OrcaContainerName:
+						// Orca's agy-sessions (or one of its per-session roots) has no
+						// shared skills dir; Antigravity reads ~/.gemini/config/skills.
+						skillsParent = filepath.Join(home, ".gemini", "config")
+					default:
 						skillsParent = p
 					}
 				}
