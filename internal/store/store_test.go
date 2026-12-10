@@ -199,7 +199,8 @@ func TestStoreSearchesFullToolInput(t *testing.T) {
 		},
 		Messages: []model.Message{{
 			Seq: 1, Role: "tool", ToolName: "Bash", ToolSummary: summary,
-			ToolInput: model.ToolInputText(input), Timestamp: now,
+			ToolInput: model.ToolInputText(input), ToolOutput: "line1\nline2\nline3\nline4\nline5 deepoutputmarker",
+			Timestamp: now,
 		}},
 	}
 	b.Session.ContentHash = model.ComputeHash(b)
@@ -214,9 +215,13 @@ func TestStoreSearchesFullToolInput(t *testing.T) {
 	if len(hits) != 1 {
 		t.Fatalf("expected 1 hit on text past the summary cut, got %d", len(hits))
 	}
+	if hits, err := st.Search(ctx, SearchQuery{Query: "deepoutputmarker"}); err != nil || len(hits) != 1 {
+		t.Fatalf("expected 1 hit on tool output past the summary's 4 lines, got %d (err=%v)", len(hits), err)
+	}
 	msgs, err := st.GetMessages(ctx, "claude_code:tool-input")
-	if err != nil || len(msgs) != 1 || !strings.Contains(msgs[0].ToolInput, "ghostauthor") {
-		t.Fatalf("GetMessages did not round-trip ToolInput: %+v err=%v", msgs, err)
+	if err != nil || len(msgs) != 1 || !strings.Contains(msgs[0].ToolInput, "ghostauthor") ||
+		!strings.Contains(msgs[0].ToolOutput, "deepoutputmarker") {
+		t.Fatalf("GetMessages did not round-trip ToolInput/ToolOutput: %+v err=%v", msgs, err)
 	}
 }
 
@@ -253,7 +258,7 @@ func TestOpenAddsToolInputToVersion1Database(t *testing.T) {
 		t.Fatalf("cursor changed by upgrade: fp=%q ok=%v err=%v", fp, ok, err)
 	}
 	var n int
-	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'tool_input'`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("tool_input column missing after upgrade: n=%d err=%v", n, err)
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name IN ('tool_input', 'tool_output')`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("tool text columns missing after upgrade: n=%d err=%v", n, err)
 	}
 }

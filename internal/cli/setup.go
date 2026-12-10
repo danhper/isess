@@ -121,7 +121,10 @@ Important rules:
   # agents = ["claude", "codex", "cursor", "antigravity"] # empty = all agents
   index_thinking     = false
   index_tool_input   = false # also search every tool call's full input (commands, written file contents,
-                             # edit text); roughly doubles the DB. After enabling, run ` + "`isess index --full`" + `.
+                             # edit text); roughly doubles the DB
+  index_tool_output  = false # also search every tool call's full output (command output, file reads,
+                             # search results); much larger still
+                             # After enabling either, run ` + "`isess index --full`" + `.
   max_message_bytes  = 65536
   include_agent_runs = false
   exclude_paths      = []  # substrings matched against workspace paths

@@ -95,13 +95,19 @@ func TestToolInputText(t *testing.T) {
 	}
 }
 
-func TestFinalizeBundleKeepToolInput(t *testing.T) {
-	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolSummary: "Bash(ls)", ToolInput: "ls -la"}}
+func TestFinalizeBundleKeepToolText(t *testing.T) {
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolSummary: "Bash(ls)", ToolInput: "ls -la", ToolOutput: "a.txt"}}
 	sess := &model.Session{Agent: "claude", NativeID: "s"}
 	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{}).Messages[0].ToolInput; got != "" {
 		t.Fatalf("tool input kept without KeepToolInput: %q", got)
 	}
 	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolInput: true}).Messages[0].ToolInput; got != "ls -la" {
 		t.Fatalf("tool input dropped with KeepToolInput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolInput: true}).Messages[0].ToolOutput; got != "" {
+		t.Fatalf("tool output kept without KeepToolOutput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolOutput: true}).Messages[0].ToolOutput; got != "a.txt" {
+		t.Fatalf("tool output dropped with KeepToolOutput: %q", got)
 	}
 }

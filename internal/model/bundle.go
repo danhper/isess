@@ -109,7 +109,8 @@ type Message struct {
 	ToolName     string `json:"tool_name,omitempty"`
 	ToolVerb     string `json:"tool_verb,omitempty"`
 	ToolSummary  string `json:"tool_summary,omitempty"`
-	ToolInput    string `json:"tool_input,omitempty"` // every string argument of the tool call, for full-text search
+	ToolInput    string `json:"tool_input,omitempty"`  // every string argument of the tool call, for full-text search
+	ToolOutput   string `json:"tool_output,omitempty"` // full result (or error) text of the tool call, for full-text search
 	Model        string `json:"model,omitempty"`
 	Timestamp    int64  `json:"timestamp,omitempty"` // unix ms
 	InputTokens  int64  `json:"input_tokens,omitempty"`
@@ -136,6 +137,8 @@ type FinalizeOptions struct {
 	// KeepToolInput keeps Message.ToolInput; when false it is dropped so it is
 	// neither stored, indexed, nor synced.
 	KeepToolInput bool
+	// KeepToolOutput does the same for Message.ToolOutput.
+	KeepToolOutput bool
 }
 
 var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}`)
@@ -200,6 +203,11 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 			m.ToolInput = sanitizeText(m.ToolInput, maxBytes)
 		} else {
 			m.ToolInput = ""
+		}
+		if opts.KeepToolOutput {
+			m.ToolOutput = sanitizeText(m.ToolOutput, maxBytes)
+		} else {
+			m.ToolOutput = ""
 		}
 		if m.Content == "" && m.Thinking == "" && m.ToolSummary == "" && m.ToolName == "" {
 			continue
@@ -323,6 +331,11 @@ func ToolInputText(raw json.RawMessage) string {
 	}
 	walk(v)
 	return strings.Join(parts, "\n")
+}
+
+// ToolOutputText joins a tool call's result and error text.
+func ToolOutputText(outputText, errText string) string {
+	return strings.TrimSpace(strings.TrimSpace(outputText) + "\n" + strings.TrimSpace(errText))
 }
 
 // ExtractKeyToolArg pulls the most descriptive string argument from a JSON tool input.

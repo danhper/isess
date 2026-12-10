@@ -385,6 +385,7 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 			return
 		}
 		(*msgs)[idx].ToolSummary = model.SummarizeToolCall(toolNameByCall[callID], toolInputByCall[callID], output, errText)
+		(*msgs)[idx].ToolOutput = model.ToolOutputText(output, errText)
 	}
 
 	return readJSONL(rc, func(raw []byte, eof bool) error {

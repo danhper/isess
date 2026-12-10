@@ -131,6 +131,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			NoSync:          !src.SyncEnabled,
 			MaxMessageBytes: cfg.Index.MaxMessageBytes,
 			KeepToolInput:   cfg.Index.IndexToolInput,
+			KeepToolOutput:  cfg.Index.IndexToolOutput,
 		}
 
 		for _, ds := range found {

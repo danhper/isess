@@ -66,6 +66,7 @@ type IndexConfig struct {
 	Agents           []string       `toml:"agents,omitempty"`
 	IndexThinking    bool           `toml:"index_thinking"`
 	IndexToolInput   bool           `toml:"index_tool_input"`
+	IndexToolOutput  bool           `toml:"index_tool_output"`
 	MaxMessageBytes  int            `toml:"max_message_bytes"`
 	IncludeAgentRuns bool           `toml:"include_agent_runs"`
 	ExcludePaths     []string       `toml:"exclude_paths,omitempty"`
