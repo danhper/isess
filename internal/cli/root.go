@@ -14,9 +14,9 @@ import (
 
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
+	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
-	"github.com/danhper/isess/internal/sync/backend"
 	"github.com/spf13/cobra"
 )
 
@@ -90,7 +90,7 @@ func acquireWriteLock(cfg config.Config) (*daemon.FileLock, error) {
 }
 
 func newSyncEngine(ctx context.Context, cfg config.Config, st *store.Store) (*isync.Engine, error) {
-	return backend.NewEngine(ctx, cfg, st)
+	return isync.NewEngineFromConfig(ctx, cfg, st)
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -129,23 +129,20 @@ func formatTimestamp(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04")
 }
 
-func shortAgent(agent string) string {
-	switch agent {
-	case "claude_code":
-		return "claude"
-	case "antigravity":
-		return "agy"
-	default:
-		return agent
-	}
-}
-
 func formatAgentLabel(agent, account string) string {
-	base := shortAgent(agent)
+	base := model.ShortAgent(agent)
 	if strings.TrimSpace(account) == "" {
 		return base
 	}
 	return base + "/" + account
+}
+
+func isTerminalFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 func shortID(id string) string {

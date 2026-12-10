@@ -100,7 +100,8 @@ Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `co
 
 ## Architecture
 
-- **`sessions/`** — Self-contained, zero-`internal/`-dependency Go library covering discovery and transcript-to-`session.Graph` parsing for Claude Code, Codex, Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`). Structured for easy extraction into a shared Go module later.
+- **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`).
+- **`internal/model/`** — Canonical normalized `Session`, `Message`, and `SessionBundle` types, content hashing, workspace/repo inference, and agent slug normalization.
 - **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
-- **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`) and **periodic monthly compaction** (`v1/machines/<machine-id>/compacted/<YYYY-MM>-<hash8>.jsonl.gz`). Starts with an atomic `folder` backend; easily extensible to S3/R2, Git, or HTTP.
+- **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, an atomic folder store, and optional client-side `age` encryption + OS keychain helpers.
 - **`internal/daemon/`** — Debounced `fsnotify` watcher + periodic sweep/sync loop + macOS `launchd` / Linux `systemd --user` service installer.

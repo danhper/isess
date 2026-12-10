@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
@@ -143,12 +143,7 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 			fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
 				rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
 			if len(rep.ByAgent) > 0 {
-				keys := make([]string, 0, len(rep.ByAgent))
-				for k := range rep.ByAgent {
-					keys = append(keys, k)
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
+				for _, k := range sortedKeys(rep.ByAgent) {
 					fmt.Fprintf(out, "  %-12s %d\n", k, rep.ByAgent[k])
 				}
 			}
@@ -259,10 +254,41 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 	return cmd
 }
 
+type sessionFilterFlags struct {
+	agent, account, repo, workspace, machine, sinceStr, untilStr string
+	limit                                                        int
+	here, asJSON, asFZF                                          bool
+}
+
+func (f *sessionFilterFlags) bind(cmd *cobra.Command, defaultLimit int, limitDesc string) {
+	cmd.Flags().StringVar(&f.agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
+	cmd.Flags().StringVar(&f.account, "account", "", "filter by named account (e.g. work, personal)")
+	cmd.Flags().BoolVar(&f.here, "here", false, "filter to the current working directory's git repository")
+	cmd.Flags().StringVar(&f.repo, "repo", "", "filter by repository name substring")
+	cmd.Flags().StringVar(&f.workspace, "workspace", "", "filter by workspace path substring")
+	cmd.Flags().StringVar(&f.machine, "machine", "", "filter by machine name or id")
+	cmd.Flags().StringVar(&f.sinceStr, "since", "", "sessions updated since (e.g. 7d, 24h, 2026-12-01)")
+	cmd.Flags().StringVar(&f.untilStr, "until", "", "sessions updated before")
+	cmd.Flags().IntVarP(&f.limit, "limit", "n", defaultLimit, limitDesc)
+	cmd.Flags().BoolVar(&f.asJSON, "json", false, "output JSON")
+	cmd.Flags().BoolVar(&f.asFZF, "fzf", false, "tab-delimited output for fzf")
+}
+
+func (f *sessionFilterFlags) resolve() (repo string, since, until time.Time, err error) {
+	if repo, err = resolveRepoFilter(f.repo, f.here); err != nil {
+		return
+	}
+	if since, err = parseTimeFilter(f.sinceStr); err != nil {
+		return
+	}
+	until, err = parseTimeFilter(f.untilStr)
+	return
+}
+
 func newSearchCmd(flags *appFlags) *cobra.Command {
-	var agent, account, repo, workspace, machine, role, sinceStr, untilStr string
-	var limit int
-	var here, asJSON, asFZF, refresh bool
+	var f sessionFilterFlags
+	var role string
+	var refresh bool
 
 	cmd := &cobra.Command{
 		Use:   "search <query>",
@@ -273,15 +299,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedRepo, err := resolveRepoFilter(repo, here)
-			if err != nil {
-				return err
-			}
-			since, err := parseTimeFilter(sinceStr)
-			if err != nil {
-				return err
-			}
-			until, err := parseTimeFilter(untilStr)
+			resolvedRepo, since, until, err := f.resolve()
 			if err != nil {
 				return err
 			}
@@ -301,25 +319,25 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			query := strings.Join(args, " ")
 			hits, err := st.Search(cmd.Context(), store.SearchQuery{
 				Query:     query,
-				Agent:     agent,
-				Account:   account,
+				Agent:     f.agent,
+				Account:   f.account,
 				Repo:      resolvedRepo,
-				Workspace: workspace,
-				Machine:   machine,
+				Workspace: f.workspace,
+				Machine:   f.machine,
 				Role:      role,
 				Since:     since,
 				Until:     until,
-				Limit:     limit,
+				Limit:     f.limit,
 			})
 			if err != nil {
 				return err
 			}
 
 			out := ensureStdout(cmd)
-			if asJSON {
+			if f.asJSON {
 				return writeJSON(out, hits)
 			}
-			if asFZF {
+			if f.asFZF {
 				for _, h := range hits {
 					fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\t%s\n",
 						h.Session.ID,
@@ -337,14 +355,8 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			for _, h := range hits {
-				title := h.Session.Title
-				if title == "" {
-					title = "(untitled)"
-				}
-				repoLabel := h.Session.RepoName
-				if repoLabel == "" {
-					repoLabel = h.Session.WorkspacePath
-				}
+				title := nonEmpty(h.Session.Title, "(untitled)")
+				repoLabel := nonEmpty(h.Session.RepoName, h.Session.WorkspacePath)
 				fmt.Fprintf(out, "[%s] %s  %s  (%s)  %s  [%d hits]\n",
 					formatAgentLabel(h.Session.Agent, h.Session.Account),
 					shortID(h.Session.ID),
@@ -360,26 +372,15 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
-	cmd.Flags().StringVar(&account, "account", "", "filter by named account (e.g. work, personal)")
-	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
-	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
-	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
-	cmd.Flags().StringVar(&machine, "machine", "", "filter by machine name or id")
+	f.bind(cmd, 25, "maximum sessions to return")
 	cmd.Flags().StringVar(&role, "role", "", "filter matching message role (user, assistant, tool, system)")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "sessions updated since (e.g. 7d, 24h, 2026-12-01)")
-	cmd.Flags().StringVar(&untilStr, "until", "", "sessions updated before")
-	cmd.Flags().IntVarP(&limit, "limit", "n", 25, "maximum sessions to return")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "run a quick incremental index before searching")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
-	cmd.Flags().BoolVar(&asFZF, "fzf", false, "tab-delimited output for fzf")
 	return cmd
 }
 
 func newListCmd(flags *appFlags) *cobra.Command {
-	var agent, account, repo, workspace, machine, sinceStr, untilStr string
-	var limit int
-	var here, includeEmpty, asJSON, asFZF bool
+	var f sessionFilterFlags
+	var includeEmpty bool
 
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -390,15 +391,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedRepo, err := resolveRepoFilter(repo, here)
-			if err != nil {
-				return err
-			}
-			since, err := parseTimeFilter(sinceStr)
-			if err != nil {
-				return err
-			}
-			until, err := parseTimeFilter(untilStr)
+			resolvedRepo, since, until, err := f.resolve()
 			if err != nil {
 				return err
 			}
@@ -413,25 +406,25 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				minMsgs = 0
 			}
 			sessions, err := st.ListSessions(cmd.Context(), store.ListQuery{
-				Agent:       agent,
-				Account:     account,
+				Agent:       f.agent,
+				Account:     f.account,
 				Repo:        resolvedRepo,
-				Workspace:   workspace,
-				Machine:     machine,
+				Workspace:   f.workspace,
+				Machine:     f.machine,
 				Since:       since,
 				Until:       until,
 				MinMessages: minMsgs,
-				Limit:       limit,
+				Limit:       f.limit,
 			})
 			if err != nil {
 				return err
 			}
 
 			out := ensureStdout(cmd)
-			if asJSON {
+			if f.asJSON {
 				return writeJSON(out, sessions)
 			}
-			if asFZF {
+			if f.asFZF {
 				for _, s := range sessions {
 					fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n",
 						s.ID,
@@ -444,7 +437,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			if len(sessions) == 0 {
-				if agent != "" || account != "" || resolvedRepo != "" || workspace != "" || machine != "" || !since.IsZero() || !until.IsZero() {
+				if f.agent != "" || f.account != "" || resolvedRepo != "" || f.workspace != "" || f.machine != "" || !since.IsZero() || !until.IsZero() {
 					fmt.Fprintln(out, "No matching sessions.")
 				} else {
 					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
@@ -454,10 +447,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 			fmt.Fprintln(tw, "ID\tAGENT\tUPDATED\tREPO\tMSGS\tTITLE")
 			for _, s := range sessions {
-				title := s.Title
-				if title == "" {
-					title = "(untitled)"
-				}
+				title := nonEmpty(s.Title, "(untitled)")
 				if len(title) > 72 {
 					title = title[:69] + "..."
 				}
@@ -472,18 +462,8 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			return tw.Flush()
 		},
 	}
-	cmd.Flags().StringVar(&agent, "agent", "", "filter by agent (claude, codex, cursor, agy)")
-	cmd.Flags().StringVar(&account, "account", "", "filter by named account (e.g. work, personal)")
-	cmd.Flags().BoolVar(&here, "here", false, "filter to the current working directory's git repository")
-	cmd.Flags().StringVar(&repo, "repo", "", "filter by repository name substring")
-	cmd.Flags().StringVar(&workspace, "workspace", "", "filter by workspace path substring")
-	cmd.Flags().StringVar(&machine, "machine", "", "filter by machine name or id")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "sessions updated since (e.g. 7d, 24h, 2026-12-01)")
-	cmd.Flags().StringVar(&untilStr, "until", "", "sessions updated before")
-	cmd.Flags().IntVarP(&limit, "limit", "n", 30, "maximum sessions to show")
+	f.bind(cmd, 30, "maximum sessions to show")
 	cmd.Flags().BoolVar(&includeEmpty, "include-empty", false, "include sessions with 0 messages")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
-	cmd.Flags().BoolVar(&asFZF, "fzf", false, "tab-delimited output for fzf")
 	return cmd
 }
 
@@ -977,6 +957,3 @@ func formatShownSummary(shown []model.Message, totalEligible, totalAll int, slic
 	return fmt.Sprintf("%d of %d matching messages (seq %d..%d, %d total)",
 		len(shown), totalEligible, shown[0].Seq, shown[len(shown)-1].Seq, totalAll)
 }
-
-// Keep context import used cleanly for future subcommands.
-var _ = context.Background

@@ -14,8 +14,7 @@ import (
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/store"
-	"github.com/danhper/isess/internal/sync/agecrypt"
-	"github.com/danhper/isess/internal/sync/folder"
+	isync "github.com/danhper/isess/internal/sync"
 	"github.com/spf13/cobra"
 )
 
@@ -280,15 +279,15 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 	}
 
 	// Second machine joining an already-encrypted sync folder auto-detects age encryption!
-	raw, err := folder.New(syncDir)
+	raw, err := isync.NewFolderStore(syncDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ks, err := agecrypt.LoadKeySet(context.Background(), cfg.Sync.Encryption)
+	ks, err := isync.LoadKeySet(context.Background(), cfg.Sync.Encryption)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agecrypt.Migrate(context.Background(), raw, ks, agecrypt.MigrateOptions{}); err != nil {
+	if _, err := isync.Migrate(context.Background(), raw, ks, isync.MigrateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,11 +395,11 @@ func TestEncryptionCLIRefusesUnverifiedRecipientsByDefault(t *testing.T) {
 	if _, err := run("encryption", "migrate"); err == nil || !strings.Contains(err.Error(), "allow-unverified-recipients") {
 		t.Fatalf("expected migrate to refuse unverified recipients, got: %v", err)
 	}
-	raw, err := folder.New(syncDir)
+	raw, err := isync.NewFolderStore(syncDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	insp, err := agecrypt.InspectStore(ctx, raw)
+	insp, err := isync.InspectStore(ctx, raw)
 	if err != nil {
 		t.Fatal(err)
 	}

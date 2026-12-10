@@ -16,7 +16,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const (
+	schemaVersion  = 1
+	sessionColumns = `s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
+       s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
+       s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
+       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled`
+)
 
 // Store wraps the local SQLite database.
 type Store struct {
@@ -409,12 +415,7 @@ func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session,
 	if limit <= 0 {
 		limit = 50
 	}
-	sqlStr := `
-SELECT s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
-       s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
-       s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled
-FROM sessions s`
+	sqlStr := "SELECT " + sessionColumns + " FROM sessions s"
 	if len(where) > 0 {
 		sqlStr += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -525,11 +526,7 @@ ranked AS (
 		COUNT(*) OVER (PARTITION BY session_id) AS hit_count
 	FROM matched
 )
-SELECT
-	s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
-	s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
-	s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-	s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled,
+SELECT ` + sessionColumns + `,
 	r.snip, r.role, r.seq, r.hit_count, r.score
 FROM ranked r
 JOIN sessions s ON s.id = r.session_id
@@ -576,14 +573,10 @@ func (s *Store) GetSessionBundle(ctx context.Context, idOrPrefix string) (*model
 	if idOrPrefix == "" {
 		return nil, errors.New("empty session id")
 	}
-	rows, err := s.db.QueryContext(ctx, `
-SELECT id, agent, account, native_id, machine_id, machine_name, title,
-       workspace_path, repo_name, git_branch, model, started_at,
-       updated_at, message_count, input_tokens, output_tokens,
-       cache_read_tokens, files_touched, content_hash, source_path, is_local, sync_enabled
-FROM sessions
-WHERE id = ? OR native_id = ? OR id LIKE ? OR native_id LIKE ?
-ORDER BY updated_at DESC
+	rows, err := s.db.QueryContext(ctx, "SELECT "+sessionColumns+`
+FROM sessions s
+WHERE s.id = ? OR s.native_id = ? OR s.id LIKE ? OR s.native_id LIKE ?
+ORDER BY s.updated_at DESC
 LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 	if err != nil {
 		return nil, err
@@ -703,11 +696,7 @@ func (s *Store) ClearCursors(ctx context.Context, agent string) error {
 // ListDirtyLocalSessions returns full SessionBundles for local sync-enabled
 // sessions owned by machineID whose content_hash has not yet been pushed.
 func (s *Store) ListDirtyLocalSessions(ctx context.Context, machineID string) ([]*model.SessionBundle, error) {
-	rows, err := s.db.QueryContext(ctx, `
-SELECT s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
-       s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
-       s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
-       s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled
+	rows, err := s.db.QueryContext(ctx, "SELECT "+sessionColumns+`
 FROM sessions s
 LEFT JOIN sync_push_state p ON p.session_id = s.id
 WHERE s.is_local = 1 AND s.sync_enabled = 1 AND s.machine_id = ?
@@ -832,53 +821,16 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		return st, err
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT agent, COUNT(*) FROM sessions GROUP BY agent`)
-	if err != nil {
+	var err error
+	if st.ByAgent, err = s.countBy(ctx, `SELECT agent, COUNT(*) FROM sessions GROUP BY agent`, true); err != nil {
 		return st, err
 	}
-	for rows.Next() {
-		var a string
-		var n int
-		if err := rows.Scan(&a, &n); err != nil {
-			rows.Close()
-			return st, err
-		}
-		st.ByAgent[a] = n
-	}
-	rows.Close()
-
-	rows, err = s.db.QueryContext(ctx, `SELECT account, COUNT(*) FROM sessions WHERE account != '' GROUP BY account`)
-	if err != nil {
+	if st.ByAccount, err = s.countBy(ctx, `SELECT account, COUNT(*) FROM sessions WHERE account != '' GROUP BY account`, false); err != nil {
 		return st, err
 	}
-	for rows.Next() {
-		var acc string
-		var n int
-		if err := rows.Scan(&acc, &n); err != nil {
-			rows.Close()
-			return st, err
-		}
-		if st.ByAccount == nil {
-			st.ByAccount = make(map[string]int)
-		}
-		st.ByAccount[acc] = n
-	}
-	rows.Close()
-
-	rows, err = s.db.QueryContext(ctx, `SELECT CASE WHEN machine_name != '' THEN machine_name ELSE machine_id END, COUNT(*) FROM sessions GROUP BY 1`)
-	if err != nil {
+	if st.ByMachine, err = s.countBy(ctx, `SELECT CASE WHEN machine_name != '' THEN machine_name ELSE machine_id END, COUNT(*) FROM sessions GROUP BY 1`, true); err != nil {
 		return st, err
 	}
-	for rows.Next() {
-		var m string
-		var n int
-		if err := rows.Scan(&m, &n); err != nil {
-			rows.Close()
-			return st, err
-		}
-		st.ByMachine[m] = n
-	}
-	rows.Close()
 
 	if s.path != "" && s.path != ":memory:" {
 		if info, err := os.Stat(s.path); err == nil {
@@ -886,6 +838,30 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		}
 	}
 	return st, nil
+}
+
+func (s *Store) countBy(ctx context.Context, query string, nonNil bool) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out map[string]int
+	if nonNil {
+		out = make(map[string]int)
+	}
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = make(map[string]int)
+		}
+		out[k] = n
+	}
+	return out, rows.Err()
 }
 
 func buildSessionFilters(alias, agent, account, repo, workspace, machine string, since, until time.Time) ([]string, []any) {
@@ -924,18 +900,10 @@ func buildSessionFilters(alias, agent, account, repo, workspace, machine string,
 }
 
 func normalizeAgentFilter(a string) string {
-	switch strings.ToLower(strings.TrimSpace(a)) {
-	case "claude", "claude-code", "claude_code":
-		return "claude_code"
-	case "codex":
-		return "codex"
-	case "cursor":
-		return "cursor"
-	case "agy", "antigravity", "gemini":
-		return "antigravity"
-	default:
-		return strings.ToLower(strings.TrimSpace(a))
+	if slug, ok := model.ParseAgent(a); ok {
+		return slug
 	}
+	return strings.ToLower(strings.TrimSpace(a))
 }
 
 type rowScanner interface {

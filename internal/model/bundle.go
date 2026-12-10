@@ -1,5 +1,5 @@
 // Package model defines the normalized indexed session representation shared
-// between the local SQLite store and the cross-machine sync engine.
+// between the local SQLite store, session parsers, and cross-machine sync.
 package model
 
 import (
@@ -12,11 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
-
-	cmodel "github.com/danhper/isess/sessions/collector/model"
-	"github.com/danhper/isess/sessions/session"
 )
 
 const BundleVersion = 1
@@ -25,6 +21,58 @@ const (
 	OpUpsert = "upsert"
 	OpDelete = "delete"
 )
+
+// Canonical agent identifiers stored in SQLite and sync archives.
+const (
+	AgentClaudeCode  = "claude_code"
+	AgentCodex       = "codex"
+	AgentCursor      = "cursor"
+	AgentAntigravity = "antigravity"
+)
+
+// AllAgents lists every supported agent in canonical order.
+var AllAgents = []string{
+	AgentClaudeCode,
+	AgentCodex,
+	AgentCursor,
+	AgentAntigravity,
+}
+
+// ParseAgent normalizes a user-supplied agent name or alias to a canonical agent slug.
+func ParseAgent(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "claude", "claude-code", "claude_code", "claudecode":
+		return AgentClaudeCode, true
+	case "codex", "openai-codex":
+		return AgentCodex, true
+	case "cursor", "cursor_ide", "cursor_cli", "cursor-cli":
+		return AgentCursor, true
+	case "agy", "antigravity", "gemini":
+		return AgentAntigravity, true
+	default:
+		return "", false
+	}
+}
+
+// ShortAgent returns the compact display name for tables and fzf output.
+func ShortAgent(agent string) string {
+	switch agent {
+	case AgentClaudeCode:
+		return "claude"
+	case AgentAntigravity:
+		return "agy"
+	default:
+		return agent
+	}
+}
+
+// ConfigAgentKey returns the human-friendly config key for an agent slug.
+func ConfigAgentKey(agent string) string {
+	if agent == AgentClaudeCode {
+		return "claude"
+	}
+	return agent
+}
 
 // Session is the normalized metadata record for one agent session.
 type Session struct {
@@ -77,8 +125,8 @@ type SessionBundle struct {
 	Messages  []Message `json:"messages,omitempty"`
 }
 
-// FlattenOptions controls how a session.Graph is flattened into a SessionBundle.
-type FlattenOptions struct {
+// FinalizeOptions controls how a parsed session is normalized into a SessionBundle.
+type FinalizeOptions struct {
 	MachineID       string
 	MachineName     string
 	Account         string
@@ -88,255 +136,102 @@ type FlattenOptions struct {
 
 var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}`)
 
-// FromGraph converts a discovered session and its mapped session.Graph into a
-// canonical, hash-stamped SessionBundle ready for SQLite storage and syncing.
-func FromGraph(disc cmodel.Session, g *session.Graph, opts FlattenOptions) *SessionBundle {
+// FinalizeBundle normalizes a parsed Session and its Messages into a canonical,
+// hash-stamped SessionBundle ready for SQLite storage and syncing.
+func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *SessionBundle {
 	maxBytes := opts.MaxMessageBytes
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024
 	}
 
-	agent := string(disc.Source)
-	nativeID := disc.SessionID
-	if nativeID == "" {
-		if root := g.Root(); root != nil {
-			nativeID = root.ID
-		}
+	s := *sess
+	if s.ID == "" {
+		s.ID = s.Agent + ":" + s.NativeID
 	}
-	id := agent + ":" + nativeID
-
-	sess := &Session{
-		ID:            id,
-		Agent:         agent,
-		Account:       strings.TrimSpace(opts.Account),
-		NativeID:      nativeID,
-		MachineID:     opts.MachineID,
-		MachineName:   opts.MachineName,
-		WorkspacePath: disc.WorkingDir,
-		SourcePath:    disc.Path,
-		IsLocal:       true,
-		NoSync:        opts.NoSync,
+	s.Account = strings.TrimSpace(opts.Account)
+	s.MachineID = opts.MachineID
+	s.MachineName = opts.MachineName
+	s.IsLocal = true
+	s.NoSync = opts.NoSync
+	s.Title = strings.TrimSpace(s.Title)
+	s.GitBranch = strings.TrimSpace(s.GitBranch)
+	if ws := strings.TrimSpace(s.WorkspacePath); ws != "" {
+		s.WorkspacePath = filepath.Clean(ws)
+	} else {
+		s.WorkspacePath = ""
 	}
 
-	root := g.Root()
-	if root != nil {
-		if root.Title != nil && strings.TrimSpace(*root.Title) != "" {
-			sess.Title = strings.TrimSpace(*root.Title)
-		}
-		if root.WorkingDir != nil && strings.TrimSpace(*root.WorkingDir) != "" {
-			sess.WorkspacePath = filepath.Clean(*root.WorkingDir)
-		}
-		if root.GitBranch != nil && strings.TrimSpace(*root.GitBranch) != "" {
-			sess.GitBranch = strings.TrimSpace(*root.GitBranch)
-		}
-		if root.StartedAt != nil && !root.StartedAt.IsZero() {
-			sess.StartedAt = root.StartedAt.UTC().UnixMilli()
-		}
-		if root.EndedAt != nil && !root.EndedAt.IsZero() {
-			sess.UpdatedAt = root.EndedAt.UTC().UnixMilli()
-		}
-	}
-	if sess.UpdatedAt == 0 && !disc.ModifiedAt.IsZero() {
-		sess.UpdatedAt = disc.ModifiedAt.UTC().UnixMilli()
-	}
-	if sess.StartedAt == 0 {
-		sess.StartedAt = sess.UpdatedAt
-	}
-
-	// Index graph children by owner for deterministic chronological assembly.
-	invByInput := make(map[string][]session.ModelInvocation)
-	invByID := make(map[string]session.ModelInvocation)
-	var latestModel string
-	for _, inv := range g.ModelInvocations {
-		invByInput[inv.UserInputID] = append(invByInput[inv.UserInputID], inv)
-		invByID[inv.ID] = inv
-		sess.InputTokens += inv.InputTokens
-		sess.OutputTokens += inv.OutputTokens
-		sess.CacheReadTokens += inv.CacheReadTokens
-		if inv.Model != nil && *inv.Model != "" {
-			latestModel = *inv.Model
-		}
-	}
-	if sess.InputTokens == 0 && sess.OutputTokens == 0 {
-		for _, tu := range g.TokenUsage {
-			if tu.InputTokens != nil {
-				sess.InputTokens += *tu.InputTokens
-			}
-			if tu.OutputTokens != nil {
-				sess.OutputTokens += *tu.OutputTokens
-			}
-			if tu.CacheReadTokens != nil {
-				sess.CacheReadTokens += *tu.CacheReadTokens
-			}
-			if latestModel == "" && tu.Model != nil && *tu.Model != "" {
-				latestModel = *tu.Model
+	// Deduplicate, sort, and cap touched file paths.
+	if len(s.FilesTouched) > 0 {
+		fileSet := make(map[string]struct{}, len(s.FilesTouched))
+		for _, p := range s.FilesTouched {
+			if p = strings.TrimSpace(p); p != "" {
+				fileSet[p] = struct{}{}
 			}
 		}
-	}
-	sess.Model = latestModel
-
-	msgsByInv := make(map[string][]session.AssistantMessage)
-	for _, am := range g.AssistantMessages {
-		msgsByInv[am.ModelInvocationID] = append(msgsByInv[am.ModelInvocationID], am)
-	}
-	toolsByInv := make(map[string][]session.ToolUse)
-	for _, tu := range g.ToolUses {
-		toolsByInv[tu.ModelInvocationID] = append(toolsByInv[tu.ModelInvocationID], tu)
-	}
-	resultByTool := make(map[string]session.ToolResult)
-	for _, tr := range g.ToolResults {
-		resultByTool[tr.ToolUseID] = tr
-	}
-
-	// Collect unique touched file paths (capped for compactness).
-	fileSet := make(map[string]struct{})
-	for _, ft := range g.FileTouches {
-		if p := strings.TrimSpace(ft.Path); p != "" {
-			fileSet[p] = struct{}{}
+		if len(fileSet) > 0 {
+			files := make([]string, 0, len(fileSet))
+			for p := range fileSet {
+				files = append(files, p)
+			}
+			sort.Strings(files)
+			if len(files) > 200 {
+				files = files[:200]
+			}
+			s.FilesTouched = files
+		} else {
+			s.FilesTouched = nil
 		}
 	}
-	if len(fileSet) > 0 {
-		files := make([]string, 0, len(fileSet))
-		for p := range fileSet {
-			files = append(files, p)
-		}
-		sort.Strings(files)
-		if len(files) > 200 {
-			files = files[:200]
-		}
-		sess.FilesTouched = files
-	}
 
-	// Order sessions parent-before-child (already guaranteed by Graph, keep map of order).
-	sessionOrder := make(map[string]int, len(g.Sessions))
-	for i, s := range g.Sessions {
-		sessionOrder[s.ID] = i
-	}
-
-	inputs := make([]session.UserInput, len(g.UserInputs))
-	copy(inputs, g.UserInputs)
-	sort.SliceStable(inputs, func(i, j int) bool {
-		oi, oj := sessionOrder[inputs[i].SessionID], sessionOrder[inputs[j].SessionID]
-		if oi != oj {
-			return oi < oj
-		}
-		return inputs[i].Ordinal < inputs[j].Ordinal
-	})
-
+	// Sanitize messages, assign sequential Seq, and track timestamp bounds & title.
 	var messages []Message
+	var firstUserPrompt string
 	seq := 0
-	var firstHumanPrompt string
-
-	appendMsg := func(m Message) {
+	for _, m := range rawMsgs {
 		m.Content = sanitizeText(m.Content, maxBytes)
 		m.Thinking = sanitizeText(m.Thinking, maxBytes)
 		m.ToolSummary = sanitizeText(m.ToolSummary, min(maxBytes, 4096))
 		if m.Content == "" && m.Thinking == "" && m.ToolSummary == "" && m.ToolName == "" {
-			return
+			continue
 		}
 		seq++
 		m.Seq = seq
+		if m.Role == "user" && firstUserPrompt == "" && m.Content != "" {
+			firstUserPrompt = m.Content
+		}
 		if m.Timestamp > 0 {
-			if sess.StartedAt == 0 || m.Timestamp < sess.StartedAt {
-				sess.StartedAt = m.Timestamp
+			if s.StartedAt == 0 || m.Timestamp < s.StartedAt {
+				s.StartedAt = m.Timestamp
 			}
-			if m.Timestamp > sess.UpdatedAt {
-				sess.UpdatedAt = m.Timestamp
+			if m.Timestamp > s.UpdatedAt {
+				s.UpdatedAt = m.Timestamp
 			}
 		}
 		messages = append(messages, m)
 	}
-
-	for _, ui := range inputs {
-		role := "user"
-		if ui.Origin == session.OriginSystem {
-			role = "system"
-		}
-		text := strings.TrimSpace(ui.Text)
-		if text != "" {
-			if role == "user" && ui.Origin == session.OriginHuman && firstHumanPrompt == "" {
-				firstHumanPrompt = text
-			}
-			appendMsg(Message{
-				Role:      role,
-				Content:   text,
-				Timestamp: timeMillis(ui.TriggeredAt),
-			})
-		}
-
-		for _, inv := range invByInput[ui.ID] {
-			modelName := ""
-			if inv.Model != nil {
-				modelName = *inv.Model
-			}
-			ams := msgsByInv[inv.ID]
-			for idx, am := range ams {
-				var content, thinking string
-				if am.Text != nil {
-					content = strings.TrimSpace(*am.Text)
-				}
-				if len(am.Content) > 0 {
-					thinking = extractThinking(am.Content)
-					if content == "" {
-						content = extractFallbackText(am.Content)
-					}
-				}
-				ts := timeMillis(am.Timestamp)
-				if ts == 0 {
-					ts = timeMillis(inv.StartedAt)
-				}
-				m := Message{
-					Role:      "assistant",
-					Content:   content,
-					Thinking:  thinking,
-					Model:     modelName,
-					Timestamp: ts,
-				}
-				if idx == 0 {
-					m.InputTokens = inv.InputTokens
-					m.OutputTokens = inv.OutputTokens
-				}
-				appendMsg(m)
-			}
-
-			for _, tu := range toolsByInv[inv.ID] {
-				tr, hasResult := resultByTool[tu.ID]
-				summary := summarizeToolCall(tu, tr, hasResult)
-				ts := timeMillis(tu.Timestamp)
-				if ts == 0 {
-					ts = timeMillis(inv.StartedAt)
-				}
-				appendMsg(Message{
-					Role:        "tool",
-					ToolName:    tu.Name,
-					ToolVerb:    string(tu.Verb),
-					ToolSummary: summary,
-					Model:       modelName,
-					Timestamp:   ts,
-				})
-			}
+	if s.StartedAt == 0 {
+		s.StartedAt = s.UpdatedAt
+	}
+	if s.Title == "" && firstUserPrompt != "" {
+		s.Title = truncateUTF8(singleLine(firstUserPrompt), 120)
+	}
+	if s.WorkspacePath == "" && len(s.FilesTouched) > 0 {
+		if inferred := inferWorkspaceFromFiles(s.FilesTouched); inferred != "" {
+			s.WorkspacePath = inferred
 		}
 	}
-
-	if sess.Title == "" && firstHumanPrompt != "" {
-		sess.Title = deriveTitle(firstHumanPrompt)
-	}
-	if sess.WorkspacePath == "" && len(sess.FilesTouched) > 0 {
-		if inferred := inferWorkspaceFromFiles(sess.FilesTouched); inferred != "" {
-			sess.WorkspacePath = inferred
-		}
-	}
-	sess.RepoName = DeriveRepoName(sess.WorkspacePath)
-	sess.MessageCount = len(messages)
+	s.RepoName = DeriveRepoName(s.WorkspacePath)
+	s.MessageCount = len(messages)
 
 	bundle := &SessionBundle{
 		V:         BundleVersion,
 		Op:        OpUpsert,
-		SessionID: sess.ID,
-		Session:   sess,
+		SessionID: s.ID,
+		Session:   &s,
 		Messages:  messages,
 	}
-	sess.ContentHash = ComputeHash(bundle)
+	s.ContentHash = ComputeHash(bundle)
 	return bundle
 }
 
@@ -366,6 +261,44 @@ func ComputeHash(b *SessionBundle) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// SummarizeToolCall formats a compact single-line summary for a tool call and optional result.
+func SummarizeToolCall(name string, input json.RawMessage, outputText, errText string) string {
+	var parts []string
+	if arg := ExtractKeyToolArg(input); arg != "" {
+		parts = append(parts, fmt.Sprintf("%s(%s)", name, arg))
+	} else {
+		parts = append(parts, name)
+	}
+	if errText = strings.TrimSpace(errText); errText != "" {
+		parts = append(parts, "ERROR: "+truncateUTF8(firstLines(errText, 4), 400))
+	} else if outputText = strings.TrimSpace(outputText); outputText != "" {
+		parts = append(parts, truncateUTF8(firstLines(outputText, 4), 400))
+	}
+	return strings.Join(parts, " -> ")
+}
+
+// ExtractKeyToolArg pulls the most descriptive string argument from a JSON tool input.
+func ExtractKeyToolArg(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	for _, k := range []string{
+		"command", "cmd", "CommandLine",
+		"file_path", "path", "Path", "TargetFile", "AbsolutePath",
+		"pattern", "query", "Query", "SearchPath",
+		"url", "Url", "description", "toolSummary",
+	} {
+		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+			return truncateUTF8(singleLine(v), 180)
+		}
+	}
+	return ""
+}
+
 // DeriveRepoName resolves a cross-machine normalized repository name from a
 // workspace path (e.g. "danhper/isess" from git origin remote, or
 // the git root / directory basename as fallback).
@@ -376,33 +309,10 @@ func DeriveRepoName(workspacePath string) string {
 	}
 	ws = filepath.Clean(ws)
 
-	// Walk up to find a .git directory or file (for worktrees).
-	dir := ws
-	for {
+	for dir := ws; ; {
 		gitPath := filepath.Join(dir, ".git")
-		info, err := os.Stat(gitPath)
-		if err == nil {
-			gitDir := gitPath
-			if !info.IsDir() {
-				if data, rerr := os.ReadFile(gitPath); rerr == nil {
-					line := strings.TrimSpace(string(data))
-					if strings.HasPrefix(line, "gitdir:") {
-						target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
-						if !filepath.IsAbs(target) {
-							target = filepath.Join(dir, target)
-						}
-						gitDir = filepath.Clean(target)
-						// Worktree gitdir is <common>/worktrees/<name>; read commondir if present.
-						if cd, cerr := os.ReadFile(filepath.Join(gitDir, "commondir")); cerr == nil {
-							common := strings.TrimSpace(string(cd))
-							if !filepath.IsAbs(common) {
-								common = filepath.Join(gitDir, common)
-							}
-							gitDir = filepath.Clean(common)
-						}
-					}
-				}
-			}
+		if info, err := os.Stat(gitPath); err == nil {
+			gitDir := resolveGitDir(dir, gitPath, info)
 			if slug := parseGitRemoteSlug(filepath.Join(gitDir, "config")); slug != "" {
 				return slug
 			}
@@ -422,9 +332,33 @@ func DeriveRepoName(workspacePath string) string {
 	return base
 }
 
-// inferWorkspaceFromFiles infers a workspace directory from touched file paths
-// by finding the most frequently touched existing git repository root. Paths
-// inside agent metadata directories (~/.gemini, ~/.claude, etc.) are ignored.
+func resolveGitDir(dir, gitPath string, info os.FileInfo) string {
+	if info.IsDir() {
+		return gitPath
+	}
+	data, err := os.ReadFile(gitPath)
+	if err != nil {
+		return gitPath
+	}
+	line := strings.TrimSpace(string(data))
+	if !strings.HasPrefix(line, "gitdir:") {
+		return gitPath
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	gitDir := filepath.Clean(target)
+	if cd, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		common := strings.TrimSpace(string(cd))
+		if !filepath.IsAbs(common) {
+			common = filepath.Join(gitDir, common)
+		}
+		gitDir = filepath.Clean(common)
+	}
+	return gitDir
+}
+
 func inferWorkspaceFromFiles(files []string) string {
 	counts := make(map[string]int)
 	for _, raw := range files {
@@ -440,12 +374,10 @@ func inferWorkspaceFromFiles(files []string) string {
 			counts[root]++
 		}
 	}
-	best := ""
-	bestCount := 0
+	best, bestCount := "", 0
 	for root, n := range counts {
 		if n > bestCount || (n == bestCount && (best == "" || root < best)) {
-			best = root
-			bestCount = n
+			best, bestCount = root, n
 		}
 	}
 	return best
@@ -462,8 +394,7 @@ func isAgentMetaPath(p string) bool {
 }
 
 func findGitRoot(startDir string) string {
-	dir := filepath.Clean(startDir)
-	for {
+	for dir := filepath.Clean(startDir); ; {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			return dir
 		}
@@ -488,9 +419,8 @@ func parseGitRemoteSlug(configPath string) string {
 			continue
 		}
 		if inOrigin && strings.HasPrefix(t, "url") {
-			parts := strings.SplitN(t, "=", 2)
-			if len(parts) == 2 {
-				return normalizeRemoteURL(strings.TrimSpace(parts[1]))
+			if _, val, ok := strings.Cut(t, "="); ok {
+				return normalizeRemoteURL(strings.TrimSpace(val))
 			}
 		}
 	}
@@ -498,17 +428,13 @@ func parseGitRemoteSlug(configPath string) string {
 }
 
 func normalizeRemoteURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimSuffix(raw, ".git")
+	raw = strings.TrimSuffix(strings.TrimSpace(raw), ".git")
 	if raw == "" {
 		return ""
 	}
-	// git@github.com:org/repo
 	if idx := strings.Index(raw, ":"); idx > 0 && !strings.Contains(raw[:idx], "/") {
-		path := strings.TrimPrefix(raw[idx+1:], "/")
-		return lastTwoSegments(path)
+		return lastTwoSegments(strings.TrimPrefix(raw[idx+1:], "/"))
 	}
-	// https://github.com/org/repo
 	if idx := strings.Index(raw, "://"); idx >= 0 {
 		rest := raw[idx+3:]
 		if slash := strings.Index(rest, "/"); slash >= 0 {
@@ -528,88 +454,6 @@ func lastTwoSegments(p string) string {
 		return segs[len(segs)-2] + "/" + segs[len(segs)-1]
 	}
 	return segs[0]
-}
-
-func extractThinking(raw json.RawMessage) string {
-	var obj map[string]any
-	if json.Unmarshal(raw, &obj) == nil {
-		if t, ok := obj["thinking"].(string); ok {
-			return strings.TrimSpace(t)
-		}
-	}
-	var blocks []map[string]any
-	if json.Unmarshal(raw, &blocks) == nil {
-		var parts []string
-		for _, b := range blocks {
-			if b["type"] == "thinking" {
-				if t, ok := b["thinking"].(string); ok && strings.TrimSpace(t) != "" {
-					parts = append(parts, strings.TrimSpace(t))
-				}
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return ""
-}
-
-func extractFallbackText(raw json.RawMessage) string {
-	var blocks []map[string]any
-	if json.Unmarshal(raw, &blocks) == nil {
-		var parts []string
-		for _, b := range blocks {
-			if b["type"] == "text" {
-				if t, ok := b["text"].(string); ok && strings.TrimSpace(t) != "" {
-					parts = append(parts, strings.TrimSpace(t))
-				}
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return ""
-}
-
-func summarizeToolCall(tu session.ToolUse, tr session.ToolResult, hasResult bool) string {
-	var parts []string
-	if arg := extractKeyToolArg(tu.Input); arg != "" {
-		parts = append(parts, fmt.Sprintf("%s(%s)", tu.Name, arg))
-	} else {
-		parts = append(parts, tu.Name)
-	}
-	if hasResult {
-		if tr.ErrorText != nil && strings.TrimSpace(*tr.ErrorText) != "" {
-			parts = append(parts, "ERROR: "+truncateUTF8(firstLines(*tr.ErrorText, 4), 400))
-		} else if tr.OutputText != nil && strings.TrimSpace(*tr.OutputText) != "" {
-			parts = append(parts, truncateUTF8(firstLines(*tr.OutputText, 4), 400))
-		}
-	}
-	return strings.Join(parts, " -> ")
-}
-
-func extractKeyToolArg(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return ""
-	}
-	priorityKeys := []string{
-		"command", "cmd", "CommandLine",
-		"file_path", "path", "Path", "TargetFile", "AbsolutePath",
-		"pattern", "query", "Query", "SearchPath",
-		"url", "Url", "description", "toolSummary",
-	}
-	for _, k := range priorityKeys {
-		if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
-			return truncateUTF8(singleLine(v), 180)
-		}
-	}
-	return ""
-}
-
-func deriveTitle(prompt string) string {
-	s := singleLine(prompt)
-	return truncateUTF8(s, 120)
 }
 
 func singleLine(s string) string {
@@ -654,11 +498,4 @@ func truncateUTF8(s string, maxBytes int) string {
 		i--
 	}
 	return strings.TrimSpace(s[:i])
-}
-
-func timeMillis(t *time.Time) int64 {
-	if t == nil || t.IsZero() {
-		return 0
-	}
-	return t.UTC().UnixMilli()
 }

@@ -14,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/danhper/isess/internal/config"
-	"github.com/danhper/isess/sessions/agytranscript"
-	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/sessions"
 	"github.com/danhper/isess/skills"
 )
 
@@ -137,18 +137,18 @@ func (m *Manager) Targets() []Target {
 		}
 	}
 
-	agentMeta := func(slug vendors.Slug) (baseID, baseDisplay string, baseAliases []string) {
+	agentMeta := func(slug string) (baseID, baseDisplay string, baseAliases []string) {
 		switch slug {
-		case vendors.ClaudeCode:
+		case model.AgentClaudeCode:
 			return "claude", "Claude Code", []string{"claude_code", "claude-code", "claudecode"}
-		case vendors.Codex:
+		case model.AgentCodex:
 			return "codex", "Codex", []string{"openai-codex"}
-		case vendors.Cursor:
+		case model.AgentCursor:
 			return "cursor", "Cursor", []string{"cursor_ide", "cursor_cli", "cursor-cli"}
-		case vendors.Antigravity:
+		case model.AgentAntigravity:
 			return "antigravity", "Antigravity", []string{"agy", "gemini"}
 		default:
-			return string(slug), string(slug), nil
+			return slug, slug, nil
 		}
 	}
 
@@ -177,19 +177,19 @@ func (m *Manager) Targets() []Target {
 				p := filepath.Clean(expandHomeDir(rawPath, home))
 				var skillsParent string
 				switch slug {
-				case vendors.ClaudeCode:
+				case model.AgentClaudeCode:
 					if filepath.Base(p) == "projects" {
 						skillsParent = filepath.Dir(p)
 					} else {
 						skillsParent = p
 					}
-				case vendors.Codex:
+				case model.AgentCodex:
 					if filepath.Base(p) == "sessions" {
 						skillsParent = filepath.Dir(p)
 					} else {
 						skillsParent = p
 					}
-				case vendors.Cursor:
+				case model.AgentCursor:
 					if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
 						continue
 					}
@@ -198,15 +198,13 @@ func (m *Manager) Targets() []Target {
 					} else {
 						skillsParent = p
 					}
-				case vendors.Antigravity:
+				case model.AgentAntigravity:
 					base := filepath.Base(p)
 					parentBase := filepath.Base(filepath.Dir(p))
 					switch {
 					case (base == "antigravity" || base == "antigravity-cli") && parentBase == ".gemini":
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
-					case base == agytranscript.OrcaContainerName || parentBase == agytranscript.OrcaContainerName || agytranscript.IsContainer(p):
-						// Orca's agy-sessions (or another container of per-session roots) has no
-						// shared skills dir; Antigravity reads ~/.gemini/config/skills.
+					case base == sessions.OrcaContainerName || parentBase == sessions.OrcaContainerName || sessions.IsAntigravityContainer(p):
 						skillsParent = filepath.Join(home, ".gemini", "config")
 					default:
 						skillsParent = p
@@ -260,7 +258,7 @@ func (m *Manager) Targets() []Target {
 		filepath.Join(home, ".gemini"),
 		agySkillsRoot,
 	}
-	agyDetect = append(agyDetect, agytranscript.OrcaContainerDirs(home, m.goos(), m.getenv)...)
+	agyDetect = append(agyDetect, sessions.OrcaContainerDirs(home, m.goos(), m.getenv)...)
 	targets = append(targets, mkTarget("antigravity", "", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect))
 
 	return targets

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/internal/model"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -47,13 +47,13 @@ func TestResolveSourcesOnlyUsesConfiguredSources(t *testing.T) {
 	if len(sources) != 2 {
 		t.Fatalf("expected 2 resolved sources, got %d: %+v", len(sources), sources)
 	}
-	if sources[0].Agent != vendors.ClaudeCode || sources[0].Account != "work" || sources[0].SyncEnabled {
+	if sources[0].Agent != model.AgentClaudeCode || sources[0].Account != "work" || sources[0].SyncEnabled {
 		t.Fatalf("unexpected source[0]: %+v", sources[0])
 	}
 	if want := filepath.Join(workDir, "projects"); len(sources[0].ClaudeProjectsDirs) != 1 || sources[0].ClaudeProjectsDirs[0] != want {
 		t.Fatalf("source[0].ClaudeProjectsDirs=%v want [%q]", sources[0].ClaudeProjectsDirs, want)
 	}
-	if sources[1].Agent != vendors.ClaudeCode || sources[1].Account != "personal" || !sources[1].SyncEnabled {
+	if sources[1].Agent != model.AgentClaudeCode || sources[1].Account != "personal" || !sources[1].SyncEnabled {
 		t.Fatalf("unexpected source[1]: %+v", sources[1])
 	}
 	if want := filepath.Join(personalDir, "projects"); len(sources[1].ClaudeProjectsDirs) != 1 || sources[1].ClaudeProjectsDirs[0] != want {
@@ -72,7 +72,7 @@ func TestResolveSourcesOnlyUsesConfiguredSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveSourcesWith(empty): %v", err)
 	}
-	if len(defaults) != 4 || defaults[0].Agent != vendors.ClaudeCode || defaults[1].Agent != vendors.Codex || defaults[2].Agent != vendors.Cursor || defaults[3].Agent != vendors.Antigravity {
+	if len(defaults) != 4 || defaults[0].Agent != model.AgentClaudeCode || defaults[1].Agent != model.AgentCodex || defaults[2].Agent != model.AgentCursor || defaults[3].Agent != model.AgentAntigravity {
 		t.Fatalf("expected 4 default agents when sources empty, got %+v", defaults)
 	}
 }
@@ -128,7 +128,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 	}
 	// Multi-path antigravity source combines both roots under one account.
 	agy := resolved[len(resolved)-1]
-	if agy.Agent != vendors.Antigravity || agy.Account != "work" || len(agy.AntigravityRoots) != 2 {
+	if agy.Agent != model.AgentAntigravity || agy.Account != "work" || len(agy.AntigravityRoots) != 2 {
 		t.Fatalf("expected antigravity source with 2 roots, got %+v", agy)
 	}
 
@@ -148,7 +148,7 @@ func TestAntigravityWatchDirsExpandOrcaContainer(t *testing.T) {
 	if err := os.MkdirAll(brain, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rs := ResolvedSource{Agent: vendors.Antigravity, AntigravityRoots: []string{container}}
+	rs := ResolvedSource{Agent: model.AgentAntigravity, AntigravityRoots: []string{container}}
 	got := map[string]bool{}
 	for _, d := range rs.WatchDirs() {
 		got[d] = true

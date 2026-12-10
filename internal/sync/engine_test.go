@@ -9,7 +9,6 @@ import (
 	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
-	"github.com/danhper/isess/internal/sync/folder"
 )
 
 func makeBundle(id, agent, nativeID, machineID, title, text string, updatedAt int64) *model.SessionBundle {
@@ -41,7 +40,7 @@ func makeBundle(id, agent, nativeID, machineID, title, text string, updatedAt in
 func TestMultiMachineSyncAndCompaction(t *testing.T) {
 	ctx := context.Background()
 	sharedDir := filepath.Join(t.TempDir(), "sync-folder")
-	remote, err := folder.New(sharedDir)
+	remote, err := isync.NewFolderStore(sharedDir)
 	if err != nil {
 		t.Fatalf("folder.New: %v", err)
 	}
@@ -150,7 +149,7 @@ func TestMultiMachineSyncAndCompaction(t *testing.T) {
 func TestSyncPreservesAccountAndSkipsNoSync(t *testing.T) {
 	ctx := context.Background()
 	sharedDir := filepath.Join(t.TempDir(), "sync-folder")
-	remote, err := folder.New(sharedDir)
+	remote, err := isync.NewFolderStore(sharedDir)
 	if err != nil {
 		t.Fatal(err)
 	}

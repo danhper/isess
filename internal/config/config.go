@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -8,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -148,7 +148,7 @@ func Default() Config {
 		host = "unknown"
 	}
 	return Config{
-		MachineID:   uuid.NewString(),
+		MachineID:   newUUID(),
 		MachineName: host,
 		DBPath:      DefaultDBPath(),
 		Index: IndexConfig{
@@ -282,69 +282,26 @@ func (c *Config) normalize() {
 	if c.Index.MaxMessageBytes <= 0 {
 		c.Index.MaxMessageBytes = 64 * 1024
 	}
-	if len(c.Index.ExcludePaths) > 0 {
-		cleaned := make([]string, 0, len(c.Index.ExcludePaths))
-		for _, p := range c.Index.ExcludePaths {
-			if tp := strings.TrimSpace(p); tp != "" {
-				cleaned = append(cleaned, ExpandPath(tp))
-			}
-		}
-		c.Index.ExcludePaths = cleaned
-	}
+	c.Index.ExcludePaths = cleanExpandedPaths(c.Index.ExcludePaths)
 	if len(c.Index.Sources) > 0 {
 		sources := make([]SourceConfig, len(c.Index.Sources))
 		for i, s := range c.Index.Sources {
 			sources[i] = s
 			sources[i].Agent = strings.TrimSpace(s.Agent)
 			sources[i].Name = strings.TrimSpace(s.Name)
-			if len(s.Paths) > 0 {
-				cleaned := make([]string, 0, len(s.Paths))
-				for _, p := range s.Paths {
-					if tp := strings.TrimSpace(p); tp != "" {
-						cleaned = append(cleaned, ExpandPath(tp))
-					}
-				}
-				sources[i].Paths = cleaned
-			}
+			sources[i].Paths = cleanExpandedPaths(s.Paths)
 		}
 		c.Index.Sources = sources
 	}
-	c.Sync.FolderPath = strings.TrimSpace(c.Sync.FolderPath)
-	if c.Sync.FolderPath != "" {
-		c.Sync.FolderPath = ExpandPath(c.Sync.FolderPath)
-	}
+	c.Sync.FolderPath = expandTrimmed(c.Sync.FolderPath)
 	if c.Sync.CompactThreshold <= 0 {
 		c.Sync.CompactThreshold = 25
 	}
 	c.Sync.Encryption.Method = strings.ToLower(strings.TrimSpace(c.Sync.Encryption.Method))
-	if strings.TrimSpace(c.Sync.Encryption.IdentityFile) != "" {
-		c.Sync.Encryption.IdentityFile = ExpandPath(strings.TrimSpace(c.Sync.Encryption.IdentityFile))
-	} else {
-		c.Sync.Encryption.IdentityFile = ""
-	}
-	if strings.TrimSpace(c.Sync.Encryption.RecipientsFile) != "" {
-		c.Sync.Encryption.RecipientsFile = ExpandPath(strings.TrimSpace(c.Sync.Encryption.RecipientsFile))
-	} else {
-		c.Sync.Encryption.RecipientsFile = ""
-	}
-	if len(c.Sync.Encryption.Recipients) > 0 {
-		cleaned := make([]string, 0, len(c.Sync.Encryption.Recipients))
-		for _, r := range c.Sync.Encryption.Recipients {
-			if tr := strings.TrimSpace(r); tr != "" {
-				cleaned = append(cleaned, tr)
-			}
-		}
-		c.Sync.Encryption.Recipients = cleaned
-	}
-	if len(c.Sync.Encryption.IdentityCommand) > 0 {
-		cleaned := make([]string, 0, len(c.Sync.Encryption.IdentityCommand))
-		for _, arg := range c.Sync.Encryption.IdentityCommand {
-			if ta := strings.TrimSpace(arg); ta != "" {
-				cleaned = append(cleaned, ta)
-			}
-		}
-		c.Sync.Encryption.IdentityCommand = cleaned
-	}
+	c.Sync.Encryption.IdentityFile = expandTrimmed(c.Sync.Encryption.IdentityFile)
+	c.Sync.Encryption.RecipientsFile = expandTrimmed(c.Sync.Encryption.RecipientsFile)
+	c.Sync.Encryption.Recipients = cleanStrings(c.Sync.Encryption.Recipients)
+	c.Sync.Encryption.IdentityCommand = cleanStrings(c.Sync.Encryption.IdentityCommand)
 	if c.Daemon.DebounceSeconds <= 0 {
 		c.Daemon.DebounceSeconds = 5
 	}
@@ -375,9 +332,50 @@ func loadOrCreateMachineID(dataDir string) string {
 			return id
 		}
 	}
-	id := uuid.NewString()
+	id := newUUID()
 	if err := os.MkdirAll(dataDir, 0o755); err == nil {
 		_ = os.WriteFile(p, []byte(id+"\n"), 0o600)
 	}
 	return id
+}
+
+func newUUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func expandTrimmed(s string) string {
+	if s = strings.TrimSpace(s); s == "" {
+		return ""
+	}
+	return ExpandPath(s)
+}
+
+func cleanStrings(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func cleanExpandedPaths(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]string, 0, len(in))
+	for _, p := range in {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, ExpandPath(t))
+		}
+	}
+	return out
 }

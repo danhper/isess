@@ -11,7 +11,6 @@ import (
 
 	"github.com/danhper/isess/internal/skill"
 	"github.com/danhper/isess/skills"
-	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -366,10 +365,7 @@ func isInteractiveInput(cmd *cobra.Command) bool {
 		in = os.Stdin
 	}
 	f, ok := in.(*os.File)
-	if !ok {
-		return false
-	}
-	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd())
+	return ok && isTerminalFile(f)
 }
 
 func formatSkillStatusSummary(statuses []skill.TargetStatus) string {
