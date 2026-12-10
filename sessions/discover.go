@@ -17,21 +17,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/agysession"
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/claudesession"
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/codexsession"
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/collector/claudecode"
-	collectcodex "github.com/danhper/indexed-sessions/sessions/collector/codex"
-	collectcursor "github.com/danhper/indexed-sessions/sessions/collector/cursor"
-	"github.com/danhper/indexed-sessions/sessions/collector/model"
-	"github.com/danhper/indexed-sessions/sessions/cursorcli"
-	"github.com/danhper/indexed-sessions/sessions/cursorsession"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/agysession"
+	"github.com/danhper/isess/sessions/agytranscript"
+	"github.com/danhper/isess/sessions/claudesession"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/codexsession"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/collector/claudecode"
+	collectcodex "github.com/danhper/isess/sessions/collector/codex"
+	collectcursor "github.com/danhper/isess/sessions/collector/cursor"
+	"github.com/danhper/isess/sessions/collector/model"
+	"github.com/danhper/isess/sessions/cursorcli"
+	"github.com/danhper/isess/sessions/cursorsession"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/session"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 // KindCursorCLITranscript tags a Cursor Agent CLI JSONL transcript file inside
@@ -58,13 +58,10 @@ var AllSources = []vendors.Slug{
 type DiscoverOptions struct {
 	Sources            []vendors.Slug // empty means AllSources
 	Since              time.Time      // zero means all history
-	ClaudeProjectsDir  string         // override ~/.claude/projects (single)
-	ClaudeProjectsDirs []string       // override ~/.claude/projects (multiple)
-	CodexHomeDir       string         // override ~/.codex (single)
-	CodexHomeDirs      []string       // override ~/.codex (multiple)
+	ClaudeProjectsDirs []string       // override ~/.claude/projects
+	CodexHomeDirs      []string       // override ~/.codex
 	CursorStorePaths   []string       // override Cursor state.vscdb paths
-	CursorProjectsDir  string         // override ~/.cursor/projects (single)
-	CursorProjectsDirs []string       // override ~/.cursor/projects (multiple)
+	CursorProjectsDirs []string       // override ~/.cursor/projects
 	AntigravityRoots   []string       // override Antigravity app-data roots
 	IncludeAgentRuns   bool           // include temporary baum-agent-run-* sessions
 	NoDefaults         bool           // when true, empty dir fields do not fall back to env/OS defaults
@@ -81,8 +78,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	var report model.ScanReport
 
 	if opts.wants(vendors.ClaudeCode) {
-		claudeDirs := combineDirs(opts.ClaudeProjectsDir, opts.ClaudeProjectsDirs)
-		cs, rep, err := discoverClaude(claudeDirs, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		cs, rep, err := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
 			report.Add("claude", fmt.Sprintf("claude discovery: %v", err))
 		} else {
@@ -92,8 +88,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Codex) {
-		codexDirs := combineDirs(opts.CodexHomeDir, opts.CodexHomeDirs)
-		cs, rep, err := discoverCodex(codexDirs, opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		cs, rep, err := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
 		if err != nil {
 			report.Add("codex", fmt.Sprintf("codex discovery: %v", err))
 		} else {
@@ -103,8 +98,7 @@ func DiscoverAll(opts DiscoverOptions) ([]model.Session, model.ScanReport, error
 	}
 
 	if opts.wants(vendors.Cursor) {
-		cursorProjDirs := combineDirs(opts.CursorProjectsDir, opts.CursorProjectsDirs)
-		cs, rep, err := discoverCursor(opts.CursorStorePaths, cursorProjDirs, opts.Since, opts.NoDefaults)
+		cs, rep, err := discoverCursor(opts.CursorStorePaths, cleanDirs(opts.CursorProjectsDirs), opts.Since, opts.NoDefaults)
 		if err != nil {
 			report.Add("cursor", fmt.Sprintf("cursor discovery: %v", err))
 		} else {
@@ -234,24 +228,20 @@ func Map(s model.Session) (*session.Graph, []string, error) {
 	}
 }
 
-func combineDirs(single string, many []string) []string {
+func cleanDirs(dirs []string) []string {
 	var out []string
 	seen := make(map[string]bool)
-	add := func(p string) {
+	for _, p := range dirs {
 		p = strings.TrimSpace(p)
 		if p == "" {
-			return
+			continue
 		}
 		c := filepath.Clean(p)
 		if seen[c] {
-			return
+			continue
 		}
 		seen[c] = true
 		out = append(out, c)
-	}
-	add(single)
-	for _, p := range many {
-		add(p)
 	}
 	return out
 }

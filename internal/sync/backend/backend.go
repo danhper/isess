@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/store"
-	isync "github.com/danhper/indexed-sessions/internal/sync"
-	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/store"
+	isync "github.com/danhper/isess/internal/sync"
+	"github.com/danhper/isess/internal/sync/agecrypt"
+	"github.com/danhper/isess/internal/sync/folder"
 )
 
 // OpenRaw opens the underlying configured SyncStore without encryption wrapping.

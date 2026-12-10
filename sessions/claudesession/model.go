@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 // assistantLine maps one `assistant` line into the reply it belongs to.

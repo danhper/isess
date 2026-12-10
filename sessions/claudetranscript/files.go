@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // File is one transcript: the main thread, or one subagent.

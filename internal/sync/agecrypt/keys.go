@@ -19,7 +19,7 @@ import (
 
 	"filippo.io/age"
 	"filippo.io/age/agessh"
-	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/isess/internal/config"
 	"golang.org/x/crypto/ssh"
 )
 

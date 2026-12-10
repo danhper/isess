@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 type toolParams struct {

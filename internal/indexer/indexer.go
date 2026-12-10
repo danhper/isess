@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/store"
-	"github.com/danhper/indexed-sessions/sessions"
-	cmodel "github.com/danhper/indexed-sessions/sessions/collector/model"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/store"
+	"github.com/danhper/isess/sessions"
+	cmodel "github.com/danhper/isess/sessions/collector/model"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 // Options controls a single indexing pass.

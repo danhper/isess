@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/daemon"
-	"github.com/danhper/indexed-sessions/internal/indexer"
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/skill"
-	"github.com/danhper/indexed-sessions/internal/store"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/daemon"
+	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/internal/store"
 	"github.com/spf13/cobra"
 )
 

@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 type Shape struct {

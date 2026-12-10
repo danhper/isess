@@ -3,7 +3,7 @@ package codexsession
 import (
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func TestCommandOutputStatus(t *testing.T) {

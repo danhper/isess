@@ -3,7 +3,7 @@ package codextranscript
 import (
 	"encoding/json"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 type Shape struct {

@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
-	"github.com/danhper/indexed-sessions/skills"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/sessions/agytranscript"
+	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/skills"
 )
 
 // InstallState describes the current state of the isess skill for one agent.

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/codextranscript"
 )
 
 func rootEntry(id string) Entry {

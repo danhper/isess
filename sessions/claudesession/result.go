@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/gitevidence"
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/gitevidence"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 // policyDenials are refusals that came from a rule rather than from a person.

@@ -3,8 +3,8 @@ package claudesession
 import (
 	"encoding/json"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 // toolInput is the part of a tool's arguments that names a file.

@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 
-	"github.com/danhper/indexed-sessions/sessions/gitevidence"
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/gitevidence"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func (f *threadState) toolOutput(line codextranscript.Line, callID string, output json.RawMessage) (accountCategory, string, error) {

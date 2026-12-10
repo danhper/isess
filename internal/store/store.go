@@ -1,4 +1,4 @@
-// Package store implements the local SQLite + FTS5 database for indexed-sessions.
+// Package store implements the local SQLite + FTS5 database for isess.
 package store
 
 import (
@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/model"
+	"github.com/danhper/isess/internal/model"
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 1
 
 // Store wraps the local SQLite database.
 type Store struct {
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_agent_updated ON sessions(agent, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_repo ON sessions(repo_name, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_machine ON sessions(machine_id, updated_at DESC);
 
@@ -163,53 +164,11 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("migrating schema: %w", err)
 	}
-	if err := s.migrateSessionColumns(); err != nil {
-		return fmt.Errorf("migrating sessions columns: %w", err)
-	}
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account, updated_at DESC);`); err != nil {
-		return fmt.Errorf("creating account index: %w", err)
-	}
 	_, err := s.db.Exec(
 		`INSERT INTO schema_meta(key, value) VALUES('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		fmt.Sprintf("%d", schemaVersion),
 	)
 	return err
-}
-
-func (s *Store) migrateSessionColumns() error {
-	rows, err := s.db.Query(`PRAGMA table_info(sessions)`)
-	if err != nil {
-		return err
-	}
-	cols := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, ctype string
-		var notnull int
-		var dflt sql.NullString
-		var pk int
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		cols[name] = true
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	if !cols["account"] {
-		if _, err := s.db.Exec(`ALTER TABLE sessions ADD COLUMN account TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
-	}
-	if !cols["sync_enabled"] {
-		if _, err := s.db.Exec(`ALTER TABLE sessions ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // UpsertSession atomically inserts or updates a normalized SessionBundle and

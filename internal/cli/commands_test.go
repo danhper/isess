@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/skill"
-	"github.com/danhper/indexed-sessions/internal/store"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -282,8 +282,8 @@ func TestCLIAccountFiltersAndDisplay(t *testing.T) {
 	}
 
 	cfgTOML := "machine_id = \"m1\"\nmachine_name = \"devbox\"\ndb_path = " + jsonQuote(dbPath) + "\n\n" +
-		"[[index.sources]]\nagent = \"claude\"\nname = \"work\"\npath = " + jsonQuote(workDir) + "\nsync = false\n\n" +
-		"[[index.sources]]\nagent = \"claude\"\nname = \"personal\"\npath = " + jsonQuote(personalDir) + "\n"
+		"[[index.sources]]\nagent = \"claude\"\nname = \"work\"\npaths = [" + jsonQuote(workDir) + "]\nsync = false\n\n" +
+		"[[index.sources]]\nagent = \"claude\"\nname = \"personal\"\npaths = [" + jsonQuote(personalDir) + "]\n"
 	if err := os.WriteFile(cfgPath, []byte(cfgTOML), 0o600); err != nil {
 		t.Fatal(err)
 	}
