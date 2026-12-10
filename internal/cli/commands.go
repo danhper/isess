@@ -27,7 +27,7 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize isess config file and machine identity",
-		Long: "Initialize ~/.config/indexed-sessions/config.toml (or $ISESS_CONFIG) with a\n" +
+		Long: "Initialize ~/.config/isess/config.toml (or $ISESS_CONFIG) with a\n" +
 			"machine identity and optional sync folder.\n\n" +
 			"For an interactive walkthrough (including multiple accounts, skill install,\n" +
 			"initial index, and background service), run `isess setup`. Run\n" +

@@ -205,7 +205,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&identityFile, "identity-file", "", "path to existing age/SSH private key, or destination for a new age key (default ~/.config/indexed-sessions/age.key)")
+	cmd.Flags().StringVar(&identityFile, "identity-file", "", "path to existing age/SSH private key, or destination for a new age key (default ~/.config/isess/age.key)")
 	cmd.Flags().BoolVar(&generate, "generate", false, "generate a new X25519 age key file")
 	cmd.Flags().BoolVar(&useKeychain, "keychain", false, "store key in OS keychain (macOS Keychain / Linux Secret Service) and configure identity_command")
 	cmd.Flags().BoolVar(&importStdin, "import-stdin", false, "read an existing AGE-SECRET-KEY-1... from stdin")

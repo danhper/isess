@@ -38,14 +38,14 @@ func NewRootCmd() *cobra.Command {
 		Short: "Index, search, and sync coding agent sessions across computers",
 		Long: "Index, full-text search, and sync coding-agent sessions from Claude Code,\n" +
 			"Codex, Cursor (IDE + CLI), and Antigravity into a local SQLite + FTS5 DB.\n\n" +
-			"Config: ~/.config/indexed-sessions/config.toml ($ISESS_CONFIG)\n" +
+			"Config: ~/.config/isess/config.toml ($ISESS_CONFIG)\n" +
 			"Run `isess setup` for an interactive walkthrough, or `isess setup --help`\n" +
 			"(`isess help setup`) for the complete setup, multi-account `[[index.sources]]`,\n" +
 			"sync, skill, and daemon guide.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentFlags().StringVar(&flags.configPath, "config", "", "path to config.toml (default ~/.config/indexed-sessions/config.toml)")
+	root.PersistentFlags().StringVar(&flags.configPath, "config", "", "path to config.toml (default ~/.config/isess/config.toml)")
 	root.PersistentFlags().StringVar(&flags.dbPath, "db", "", "override local SQLite DB path")
 
 	root.AddCommand(
