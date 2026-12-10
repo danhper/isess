@@ -9,8 +9,8 @@ import (
 
 	"github.com/danhper/isess/sessions/traceprocessing"
 
-	"github.com/danhper/isess/sessions/gitevidence"
 	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/gitevidence"
 	"github.com/danhper/isess/sessions/session"
 )
 
