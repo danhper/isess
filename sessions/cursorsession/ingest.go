@@ -8,10 +8,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
-	"github.com/danhper/indexed-sessions/sessions/sourcepath"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/session"
+	"github.com/danhper/isess/sessions/sourcepath"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 const Vendor = "cursor"

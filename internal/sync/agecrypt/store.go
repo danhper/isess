@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	isync "github.com/danhper/indexed-sessions/internal/sync"
+	isync "github.com/danhper/isess/internal/sync"
 )
 
 // Store is a sync.SyncStore middleware that transparently encrypts and decrypts

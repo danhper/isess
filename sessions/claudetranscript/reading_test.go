@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // cutPoints are offsets in data a growing file can be read at: each line's

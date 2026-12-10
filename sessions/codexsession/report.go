@@ -3,8 +3,8 @@ package codexsession
 import (
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // Report accounts for every rollout record and every emitted graph row.

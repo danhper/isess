@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func GenericToolVerb(name string) session.ToolVerb {

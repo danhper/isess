@@ -1,4 +1,4 @@
-module github.com/danhper/indexed-sessions
+module github.com/danhper/isess
 
 go 1.27.4
 

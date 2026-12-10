@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/agytranscript"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 var allAgents = []vendors.Slug{
@@ -41,7 +41,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("index.sources[%d]: unknown agent %q (use claude, codex, cursor, antigravity)", i, s.Agent)
 		}
 		if len(s.AllPaths()) == 0 {
-			return fmt.Errorf("index.sources[%d]: paths (or path) is required", i)
+			return fmt.Errorf("index.sources[%d]: paths is required", i)
 		}
 	}
 	switch c.Sync.Encryption.Method {
@@ -104,8 +104,7 @@ func evalExistingSymlinks(p string) string {
 
 // ResolvedSource describes one concrete local agent store after applying
 // [[index.sources]] (when configured, only those sources are used) or falling
-// back to legacy config fields, env vars, and OS defaults when [[index.sources]]
-// is empty.
+// back to env vars and OS defaults when [[index.sources]] is empty.
 type ResolvedSource struct {
 	Agent       vendors.Slug
 	Account     string   // optional account label (e.g. "work", "personal"); empty for default
@@ -259,7 +258,7 @@ func resolveSourcesWith(
 
 	var out []ResolvedSource
 	for _, slug := range allAgents {
-		out = append(out, resolveDefaultSource(slug, cfg, home, getenv, defaultCursorStore, defaultAgyRoots))
+		out = append(out, resolveDefaultSource(slug, home, getenv, defaultCursorStore, defaultAgyRoots))
 	}
 	return out, nil
 }
@@ -331,7 +330,6 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 
 func resolveDefaultSource(
 	slug vendors.Slug,
-	cfg Config,
 	home string,
 	getenv func(string) string,
 	defaultCursorStore func() string,
@@ -345,14 +343,6 @@ func resolveDefaultSource(
 	switch slug {
 	case vendors.ClaudeCode:
 		switch {
-		case cfg.Index.ClaudeProjectsDir != "":
-			p := filepath.Clean(cfg.Index.ClaudeProjectsDir)
-			rs.ClaudeProjectsDirs = []string{p}
-			if filepath.Base(p) == "projects" {
-				rs.RootDirs = []string{filepath.Dir(p)}
-			} else {
-				rs.RootDirs = []string{p}
-			}
 		case strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")) != "":
 			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))))
 			rs.RootDirs = []string{root}
@@ -365,10 +355,6 @@ func resolveDefaultSource(
 
 	case vendors.Codex:
 		switch {
-		case cfg.Index.CodexHomeDir != "":
-			root := filepath.Clean(cfg.Index.CodexHomeDir)
-			rs.CodexHomeDirs = []string{root}
-			rs.RootDirs = []string{root}
 		case strings.TrimSpace(getenv("CODEX_HOME")) != "":
 			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CODEX_HOME"))))
 			rs.CodexHomeDirs = []string{root}
@@ -380,33 +366,21 @@ func resolveDefaultSource(
 		}
 
 	case vendors.Cursor:
-		if len(cfg.Index.CursorStorePaths) > 0 {
-			rs.CursorStorePaths = append([]string(nil), cfg.Index.CursorStorePaths...)
-		} else if defaultCursorStore != nil {
+		if defaultCursorStore != nil {
 			if def := defaultCursorStore(); def != "" {
 				if _, err := os.Stat(def); err == nil {
 					rs.CursorStorePaths = []string{def}
 				}
 			}
 		}
-		if cfg.Index.CursorProjectsDir != "" {
-			p := filepath.Clean(cfg.Index.CursorProjectsDir)
-			rs.CursorProjectsDirs = []string{p}
-			if filepath.Base(p) == "projects" {
-				rs.RootDirs = []string{filepath.Dir(p)}
-			} else {
-				rs.RootDirs = []string{p}
-			}
-		} else if home != "" {
+		if home != "" {
 			root := filepath.Join(home, ".cursor")
 			rs.RootDirs = []string{root}
 			rs.CursorProjectsDirs = []string{filepath.Join(root, "projects")}
 		}
 
 	case vendors.Antigravity:
-		if len(cfg.Index.AntigravityRoots) > 0 {
-			rs.AntigravityRoots = append([]string(nil), cfg.Index.AntigravityRoots...)
-		} else if defaultAgyRoots != nil {
+		if defaultAgyRoots != nil {
 			rs.AntigravityRoots = defaultAgyRoots()
 		}
 	}

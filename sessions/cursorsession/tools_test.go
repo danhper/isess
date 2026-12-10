@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func TestToolStatusesAndDecisions(t *testing.T) {

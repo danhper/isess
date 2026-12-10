@@ -15,7 +15,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // firstLineBufferBytes is the read buffer DecodeFirst starts with. Decode needs

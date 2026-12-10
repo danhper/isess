@@ -3,8 +3,8 @@ package cursorsession
 import (
 	"encoding/json"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func (f *composerState) resolveChildren(tree *cursortranscript.Tree) map[string]*session.SpawnLink {

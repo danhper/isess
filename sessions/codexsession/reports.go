@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 // A collaboration child reports back with an agent message whose author is its

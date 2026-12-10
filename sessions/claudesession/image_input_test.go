@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func TestImageOnlyInputDistinguishesHumanAndHarnessOrigins(t *testing.T) {

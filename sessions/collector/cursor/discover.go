@@ -7,9 +7,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/collector/model"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/collector/model"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 const payloadName = "cursor-tree.json"

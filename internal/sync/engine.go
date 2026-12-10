@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/store"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/store"
 )
 
 const (

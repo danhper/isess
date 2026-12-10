@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	cmodel "github.com/danhper/indexed-sessions/sessions/collector/model"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	cmodel "github.com/danhper/isess/sessions/collector/model"
+	"github.com/danhper/isess/sessions/session"
 )
 
 const BundleVersion = 1
@@ -362,7 +362,7 @@ func ComputeHash(b *SessionBundle) string {
 }
 
 // DeriveRepoName resolves a cross-machine normalized repository name from a
-// workspace path (e.g. "danhper/indexed-sessions" from git origin remote, or
+// workspace path (e.g. "danhper/isess" from git origin remote, or
 // the git root / directory basename as fallback).
 func DeriveRepoName(workspacePath string) string {
 	ws := strings.TrimSpace(workspacePath)

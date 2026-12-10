@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/sourcepath"
+	"github.com/danhper/isess/sessions/sourcepath"
 )
 
 const (

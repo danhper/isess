@@ -9,8 +9,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/danhper/indexed-sessions/internal/skill"
-	"github.com/danhper/indexed-sessions/skills"
+	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/skills"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
