@@ -71,7 +71,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 			encCfg := config.EncryptionConfig{
 				Method:         "age",
 				Recipients:     recipients,
-				RecipientsFile: recipientsFile,
+				RecipientsFile: config.ExpandPath(strings.TrimSpace(recipientsFile)),
 			}
 
 			switch {
@@ -614,19 +614,5 @@ func extractAgeSecretLine(data []byte) (string, error) {
 }
 
 func expandTilde(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" || p[0] != '~' {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	if p == "~" {
-		return home
-	}
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(home, p[2:])
-	}
-	return p
+	return config.ExpandPath(strings.TrimSpace(p))
 }
