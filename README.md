@@ -12,17 +12,14 @@ go install github.com/danhper/isess/cmd/isess@latest
 
 The examples below assume `isess` is on your `PATH`.
 
+> **Want a coding agent to install and set up `isess` for you?** Point your agent to [docs/agent-setup.md](docs/agent-setup.md) — it covers installation, account detection, sync, encryption, background service setup, and verification end to end.
+
 ## Quick Start
 
 ```sh
-# One-step onboarding: config, agent accounts, sync + encryption, agent skill,
-# first index/sync, and the background service (launchd / systemd)
+# One-step interactive onboarding: config, agent accounts, sync + encryption,
+# agent skill, first index/sync, and the background service (launchd / systemd)
 isess setup
-
-# Non-interactive (scripts and coding agents): flags answer questions, --yes accepts the remaining defaults
-isess setup --yes --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess" --encrypt
-isess setup --yes --sync-s3-bucket "my-isess-sessions" --sync-s3-prefix "isess" --sync-s3-region "us-east-1"
-isess setup --yes --source claude/personal=~/.claude.personal --local-source claude/work=~/.claude
 
 # Inspect status and detected agent stores
 isess status
@@ -146,12 +143,13 @@ paths = ["~/.claude.personal"]
 agent = "antigravity"
 name  = "work"
 paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
-# Orca runs each Antigravity session in its own ~/.config/orca/agy-sessions/<hash>
-# root; list the agy-sessions directory itself and new sessions are picked up
-# automatically.
+# Orca runs each Antigravity session in its own agy-sessions/<hash> root
+# (~/.config/orca/agy-sessions or ~/.local/share/orca/agy-sessions on Linux;
+# ~/Library/Application Support/orca/agy-sessions on macOS); list the
+# agy-sessions directory itself and new sessions are picked up automatically.
 ```
 
-Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. `isess setup` detects every local agent directory (including sibling accounts such as `~/.claude.personal`) and writes these entries for you; non-interactively, pass `--source agent[/name]=path[,path...]` / `--local-source ...` (local-only, `sync = false`). `isess setup --help` (`isess help setup`) is the complete `config.toml` reference and agent setup guide.
+Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. `isess setup` detects every local agent directory (including sibling accounts such as `~/.claude.personal`) and writes these entries for you. See `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and non-interactive flags, or [docs/agent-setup.md](docs/agent-setup.md) for agent-driven setup.
 
 ## Architecture
 

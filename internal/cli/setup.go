@@ -106,7 +106,10 @@ Important rules:
                  Cursor user-data dir, or a state.vscdb file path
     antigravity  app-data roots containing brain/ (e.g. ~/.gemini/antigravity,
                  ~/.gemini/antigravity-cli), or a directory of such roots like
-                 Orca's ~/.config/orca/agy-sessions (subdirs found at scan time)
+                 Orca's agy-sessions (~/.config/orca/agy-sessions or
+                 ~/.local/share/orca/agy-sessions on Linux;
+                 ~/Library/Application Support/orca/agy-sessions on macOS;
+                 subdirs found at scan time)
 - sync = false prevents future pushes for that source. It does not delete
   sessions that were already pushed before sync = false was enabled.
 - Multi-machine consistency: Use the same ` + "`name`" + ` values across computers so
@@ -225,14 +228,32 @@ Notes:
 
 ## Notes for Coding Agents Setting Up isess
 
-When configuring isess on behalf of a user:
-1. Inspect the current state first: ` + "`isess status`" + ` lists the config path,
-   sync target, and every detected agent directory (and ` + "`isess encryption status`" + `
-   if sync is configured).
-2. Confirm with the user: which detected directories are real accounts (skip
-   backups like ~/.claude.bak) and their names, the sync destination (if any),
-   whether any account must stay local-only, and whether to encrypt.
-3. Run setup non-interactively, answering with flags, e.g.:
+When configuring isess on behalf of a user (see also docs/agent-setup.md in the
+repo for the full end-to-end installation + setup runbook):
+1. Ensure the ` + "`isess`" + ` binary you invoke is already installed at its permanent
+   PATH location before running setup (` + "`isess service install`" + ` pins os.Executable()).
+2. Inspect the current state first: ` + "`isess status --json`" + ` (or ` + "`isess status`" + `)
+   lists config_path, sync target, active sources, and all detected_candidates
+   (including sibling accounts like ~/.claude.personal). Also run
+   ` + "`isess encryption status`" + ` if sync is already configured.
+3. Confirm with the user BEFORE running ` + "`isess setup --yes`" + ` with sync flags
+   (setup immediately indexes and pushes synced sources unless --skip-index is
+   passed): which detected directories are real accounts and their names, the
+   sync destination (if any), whether any account must stay local-only
+   (sync = false), and whether to encrypt.
+4. Prepare prerequisites before setup when applicable:
+   - S3 credentials: launchd/systemd services do NOT inherit shell env vars
+     (ISESS_S3_*, AWS_*). Use a daemon-safe ~/.aws profile (--sync-s3-profile)
+     or configure [sync.s3] credentials/secret_access_key_command in config.toml.
+   - Joining an already-encrypted sync store (2nd+ machine): import the existing
+     key BEFORE setup so initial sync can decrypt:
+       isess encryption export | ssh new-host 'isess encryption init --import-stdin'
+     (or locally, copy age.key to ~/.config/isess/age.key 0600 or pipe into
+     ` + "`isess encryption init --import-stdin`" + `).
+   - New encrypted store with OS keychain: run ` + "`isess encryption init --keychain`" + `
+     BEFORE ` + "`isess setup --yes`" + ` (--identity-file keychain writes identity_command
+     without generating/storing a key).
+5. Run setup non-interactively, answering with flags, e.g.:
      isess setup --yes \
        --source claude/personal=~/.claude.personal \
        --local-source claude/work=~/.claude \
@@ -240,16 +261,16 @@ When configuring isess on behalf of a user:
        --sync-folder "<path-to-synced-folder>" --encrypt
    ` + "`--source`" + ` / ` + "`--local-source`" + ` replace ALL existing [[index.sources]]
    (sources not listed are no longer indexed). Format: agent[/name]=path[,path...].
-   Remember Cursor IDE's ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` directory
-   (list ` + "`agy-sessions`" + ` itself, not its per-session subdirectories).
-4. On a second machine joining an already-encrypted sync store, import the
-   existing key BEFORE setup so the initial sync can decrypt:
-     isess encryption export | ssh new-host 'isess encryption init --import-stdin'
-   then run setup with the same sync flags (encryption is detected and enabled).
-5. Verify with ` + "`isess status`" + ` (and ` + "`isess encryption status`" + `, confirming
-   plaintext=0 if encryption was enabled on an existing store; run
-   ` + "`isess encryption migrate`" + ` otherwise). After hand-editing config.toml, run
-   ` + "`isess setup --yes`" + ` again (or ` + "`isess index`" + ` + ` + "`isess service restart`" + `).
+   Copy all paths you want to keep from ` + "`isess status --json`" + ` (including Cursor
+   IDE's ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` container, never its per-session
+   subdirs). Alternatively, run ` + "`isess setup --yes --skip-index --skip-service`" + `,
+   edit config.toml, then run ` + "`isess index`" + `, ` + "`isess sync`" + `, and ` + "`isess service install`" + `.
+6. Check stdout and verify with ` + "`isess status`" + `, ` + "`isess service status`" + `, and
+   ` + "`isess encryption status`" + ` (setup exits 0 even if sync/migration/service logs
+   a warning). Confirm plaintext=0 if encryption was enabled on an existing store;
+   run ` + "`isess encryption migrate`" + ` otherwise. After hand-editing config.toml, run
+   ` + "`isess index`" + ` + ` + "`isess service restart`" + ` (use ` + "`isess index --full`" + ` after enabling
+   index_tool_input, index_tool_output, index_thinking, or include_agent_runs).
 `
 
 type setupDeps struct {

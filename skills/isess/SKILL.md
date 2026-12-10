@@ -68,5 +68,5 @@ description: >-
 
 ## Setup & Multi-Account Configuration
 
-- `isess setup` is the single onboarding command (config, agent accounts, sync, `age` encryption, skill, first index, background service). Users run it in a terminal for an interactive walkthrough; agents run `isess setup --yes`, answering questions with flags (e.g. `--sync-folder`, `--encrypt`, `--source claude/personal=~/.claude.personal`, `--local-source claude/work=~/.claude`). Confirm accounts and sync choices with the user first.
-- Run `isess setup --help` (or `isess help setup`) for every flag, the defaults `--yes` accepts, the full `config.toml` reference (`[[index.sources]]`, `sync = false`, `[sync.encryption]`), and notes for agents.
+- `isess setup` is the single onboarding command (config, agent accounts, sync, `age` encryption, skill, first index, background service). Inspect `isess status --json` and confirm accounts, local-only sources, sync target, and encryption choices with the user before running `isess setup --yes` with flags (e.g. `--sync-folder` or `--sync-s3-bucket`, `--encrypt`, `--source claude/personal=~/.claude.personal`, `--local-source claude/work=~/.claude`).
+- Run `isess setup --help` (or `isess help setup`) for every flag, the defaults `--yes` accepts, the full `config.toml` reference (`[[index.sources]]`, `sync = false`, `[sync.s3]`, `[sync.encryption]`), and agent setup notes.

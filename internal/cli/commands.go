@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -517,6 +518,15 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 		Use:   "status",
 		Short: "Show index counts, DB size, detected agent directories, and sync config",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cfgPath := flags.configPath
+			if cfgPath == "" {
+				cfgPath = config.DefaultConfigPath()
+			} else {
+				cfgPath = config.ExpandPath(cfgPath)
+			}
+			_, cfgStatErr := os.Stat(cfgPath)
+			cfgExists := cfgStatErr == nil
+
 			cfg, err := flags.loadConfig()
 			if err != nil {
 				return err
@@ -538,17 +548,22 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			}
 
 			detectedSources := detectAgentSources(cfg)
+			home, _ := os.UserHomeDir()
+			detectedCandidates := detectStatusCandidates(cfg, home, os.Getenv, runtime.GOOS)
 			encStatus := gatherEncryptionStatus(cmd.Context(), cfg)
 			payload := map[string]any{
-				"machine_id":       cfg.MachineID,
-				"machine_name":     cfg.MachineName,
-				"db_path":          cfg.DBPath,
-				"sync":             cfg.Sync,
-				"encryption":       encStatus,
-				"service":          svcStatus,
-				"skills":           skillStatuses,
-				"stats":            stats,
-				"detected_sources": detectedSources,
+				"machine_id":          cfg.MachineID,
+				"machine_name":        cfg.MachineName,
+				"config_path":         cfgPath,
+				"config_exists":       cfgExists,
+				"db_path":             cfg.DBPath,
+				"sync":                cfg.Sync,
+				"encryption":          encStatus,
+				"service":             svcStatus,
+				"skills":              skillStatuses,
+				"stats":               stats,
+				"detected_sources":    detectedSources,
+				"detected_candidates": detectedCandidates,
 			}
 
 			out := cmd.OutOrStdout()
@@ -556,6 +571,11 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				return writeJSON(out, payload)
 			}
 			fmt.Fprintf(out, "Machine:   %s (%s)\n", cfg.MachineName, cfg.MachineID)
+			if cfgExists {
+				fmt.Fprintf(out, "Config:    %s\n", cfgPath)
+			} else {
+				fmt.Fprintf(out, "Config:    %s (not created yet)\n", cfgPath)
+			}
 			fmt.Fprintf(out, "Database:  %s (%s)\n", cfg.DBPath, formatBytes(stats.DBSizeBytes))
 			fmt.Fprintf(out, "Sessions:  %d total (%d messages, latest %s)\n",
 				stats.TotalSessions, stats.TotalMessages, formatTimestamp(stats.LastUpdatedAt))
@@ -597,6 +617,26 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 					fmt.Fprintf(out, "  %-22s (none)%s\n", ds.Label, syncTag)
 				} else {
 					fmt.Fprintf(out, "  %-22s %s%s\n", ds.Label, strings.Join(ds.Paths, ", "), syncTag)
+				}
+			}
+			var unconfigured []statusCandidate
+			for _, c := range detectedCandidates {
+				if !c.Configured {
+					unconfigured = append(unconfigured, c)
+				}
+			}
+			if len(unconfigured) > 0 {
+				fmt.Fprintln(out, "Additional detected agent directories (not configured):")
+				for _, c := range unconfigured {
+					paths := c.UnconfiguredPaths
+					if len(paths) == 0 {
+						paths = c.Paths
+					}
+					nameTag := ""
+					if c.SuggestedName != "" {
+						nameTag = fmt.Sprintf(" (suggested name: %s)", c.SuggestedName)
+					}
+					fmt.Fprintf(out, "  %-22s %s%s\n", c.Agent, strings.Join(paths, ", "), nameTag)
 				}
 			}
 			return nil
@@ -693,6 +733,96 @@ type detectedSource struct {
 	Account     string   `json:"account,omitempty"`
 	SyncEnabled bool     `json:"sync_enabled"`
 	Paths       []string `json:"paths"`
+}
+
+type statusCandidate struct {
+	Agent             string   `json:"agent"`
+	SuggestedName     string   `json:"suggested_name,omitempty"`
+	Paths             []string `json:"paths"`
+	Configured        bool     `json:"configured"`
+	UnconfiguredPaths []string `json:"-"`
+}
+
+func detectStatusCandidates(cfg config.Config, home string, getenv func(string) string, goos string) []statusCandidate {
+	raw := detectAllAgentCandidates(home, getenv, goos)
+	if len(raw) == 0 {
+		return nil
+	}
+
+	activePaths := make(map[string]bool)
+	addActive := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(config.ExpandPathWith(p, home))
+		activePaths[clean] = true
+	}
+	for _, sc := range cfg.Index.Sources {
+		for _, p := range sc.AllPaths() {
+			addActive(p)
+			if base := filepath.Base(p); base == "projects" || base == "sessions" {
+				addActive(filepath.Dir(p))
+			}
+		}
+	}
+	if resolved, err := config.ResolveSources(cfg); err == nil {
+		for _, src := range resolved {
+			for _, p := range src.ClaudeProjectsDirs {
+				addActive(p)
+				if filepath.Base(p) == "projects" {
+					addActive(filepath.Dir(p))
+				}
+			}
+			for _, p := range src.CodexHomeDirs {
+				addActive(p)
+				addActive(filepath.Join(p, "sessions"))
+			}
+			for _, p := range src.CursorStorePaths {
+				addActive(p)
+			}
+			for _, p := range src.CursorProjectsDirs {
+				addActive(p)
+				if filepath.Base(p) == "projects" {
+					addActive(filepath.Dir(p))
+				}
+			}
+			for _, p := range src.AntigravityRoots {
+				addActive(p)
+			}
+		}
+	}
+
+	candCountByAgent := make(map[string]int)
+	candDirsByAgent := make(map[string][]string)
+	for _, dc := range raw {
+		candCountByAgent[dc.Agent]++
+		if len(dc.Paths) > 0 {
+			candDirsByAgent[dc.Agent] = append(candDirsByAgent[dc.Agent], dc.Paths[0])
+		}
+	}
+
+	out := make([]statusCandidate, 0, len(raw))
+	for _, dc := range raw {
+		var unconf []string
+		for _, p := range dc.Paths {
+			if !activePaths[filepath.Clean(p)] {
+				unconf = append(unconf, p)
+			}
+		}
+		suggested := ""
+		if candCountByAgent[dc.Agent] > 1 && len(dc.Paths) > 0 {
+			suggested = suggestAccountName(dc.Agent, dc.Paths[0], candDirsByAgent[dc.Agent])
+		}
+		out = append(out, statusCandidate{
+			Agent:             dc.Agent,
+			SuggestedName:     suggested,
+			Paths:             dc.Paths,
+			Configured:        len(unconf) == 0,
+			UnconfiguredPaths: unconf,
+		})
+	}
+	return out
 }
 
 func detectAgentSources(cfg config.Config) []detectedSource {
