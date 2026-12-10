@@ -32,6 +32,9 @@ type linePrompter struct {
 	reader *bufio.Reader
 	rl     *readline.Instance
 	comp   *dynamicCompleter
+	// autoAccept answers every prompt with its default without reading input
+	// (`isess setup --yes`). Each question and the accepted answer are echoed.
+	autoAccept bool
 }
 
 func newLinePrompter(in io.Reader, out io.Writer, interactive bool) (*linePrompter, error) {
@@ -78,6 +81,10 @@ func (p *linePrompter) Close() {
 // ReadLine prints prompt and reads one line, using completer for Tab completion
 // when running in readline mode. Ctrl-C and EOF both return io.EOF.
 func (p *linePrompter) ReadLine(prompt string, completer readline.AutoCompleter) (string, error) {
+	if p.autoAccept {
+		fmt.Fprintln(p.out, prompt)
+		return "", nil
+	}
 	if p.rl != nil {
 		p.rl.SetPrompt(prompt)
 		p.comp.active = completer
@@ -103,6 +110,10 @@ func (p *linePrompter) ReadLine(prompt string, completer readline.AutoCompleter)
 }
 
 func (p *linePrompter) PromptLine(label, defaultVal string, completer readline.AutoCompleter) (string, error) {
+	if p.autoAccept {
+		fmt.Fprintf(p.out, "%s: %s\n", label, nonEmpty(defaultVal, "(none)"))
+		return defaultVal, nil
+	}
 	prompt := label + ": "
 	if defaultVal != "" {
 		prompt = fmt.Sprintf("%s [%s]: ", label, defaultVal)
@@ -119,6 +130,14 @@ func (p *linePrompter) PromptLine(label, defaultVal string, completer readline.A
 }
 
 func (p *linePrompter) PromptYesNo(label string, defaultYes bool) (bool, error) {
+	if p.autoAccept {
+		ans := "no"
+		if defaultYes {
+			ans = "yes"
+		}
+		fmt.Fprintf(p.out, "%s %s\n", label, ans)
+		return defaultYes, nil
+	}
 	hint := "[y/N]"
 	if defaultYes {
 		hint = "[Y/n]"

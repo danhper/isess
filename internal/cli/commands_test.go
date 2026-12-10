@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -409,8 +410,9 @@ func TestSetupAndHelpCommands(t *testing.T) {
 			"~/.config/isess/config.toml",
 			"[[index.sources]]",
 			"sync  = false",
-			"isess skill install",
-			"isess service install",
+			"isess setup --yes",
+			"--source claude/personal=~/.claude.personal",
+			"--local-source",
 			"Notes for Coding Agents",
 		} {
 			if !strings.Contains(out, want) {
@@ -419,10 +421,21 @@ func TestSetupAndHelpCommands(t *testing.T) {
 		}
 	}
 
-	// Non-interactive `isess setup` should return an error pointing to --help.
-	if _, err := run("setup"); err == nil || !strings.Contains(err.Error(), "isess setup --help") {
-		t.Fatalf("expected non-interactive error mentioning `isess setup --help`, got: %v", err)
+	// Non-interactive `isess setup` without --yes should point to --yes and --help.
+	if _, err := run("setup"); err == nil || !strings.Contains(err.Error(), "isess setup --yes") || !strings.Contains(err.Error(), "isess setup --help") {
+		t.Fatalf("expected non-interactive error mentioning `isess setup --yes`, got: %v", err)
 	}
+}
+
+// isolateSetupEnv points HOME and agent env vars at home so `isess setup`
+// agent detection and skill installation never touch the real user's dirs.
+func isolateSetupEnv(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 }
 
 func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
@@ -526,7 +539,7 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	}
 
 	flags := &appFlags{configPath: cfgPath, dbPath: dbPath}
-	if err := runSetupWizard(context.Background(), cmd, flags, deps); err != nil {
+	if err := runSetup(context.Background(), cmd, flags, &setupOptions{}, deps); err != nil {
 		t.Fatalf("runSetupWizard: %v\nOutput:\n%s", err, out.String())
 	}
 
@@ -624,4 +637,129 @@ func TestServiceRestartCLI(t *testing.T) {
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestSetupYesAcceptsDetectedDefaults(t *testing.T) {
+	home := t.TempDir()
+	isolateSetupEnv(t, home)
+
+	workDir := filepath.Join(home, ".claude")
+	personalDir := filepath.Join(home, ".claude.personal")
+	for _, d := range []string{
+		filepath.Join(workDir, "projects"),
+		filepath.Join(personalDir, "projects"),
+		filepath.Join(home, ".claude.bak"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(home, "config.toml")
+	dbPath := filepath.Join(home, "index.db")
+	syncDir := filepath.Join(home, "sync")
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader("")) // never read in --yes mode
+
+	serviceInstalled := false
+	deps := setupDeps{
+		homeDir: home,
+		getenv:  func(string) string { return "" },
+		goos:    "linux",
+		installService: func(binPath, cfgP, logDir string) (string, error) {
+			serviceInstalled = true
+			return "/tmp/fake-isess.service", nil
+		},
+		serviceStatus: func() (string, error) { return "not installed", nil },
+	}
+	opts := &setupOptions{yes: true, machineName: "agent-box", syncFolder: syncDir, encrypt: true}
+	if err := runSetup(context.Background(), cmd, &appFlags{configPath: cfgPath, dbPath: dbPath}, opts, deps); err != nil {
+		t.Fatalf("runSetup --yes: %v\n%s", err, out.String())
+	}
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MachineName != "agent-box" || cfg.Sync.Backend != "folder" || cfg.Sync.FolderPath != syncDir {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+	if !cfg.Sync.Encryption.Enabled() {
+		t.Fatalf("expected --encrypt to enable age encryption, got %+v", cfg.Sync.Encryption)
+	}
+	if _, err := os.Stat(cfg.Sync.Encryption.IdentityFile); err != nil {
+		t.Fatalf("expected generated age key: %v", err)
+	}
+	if len(cfg.Index.Sources) != 2 ||
+		cfg.Index.Sources[0].Paths[0] != workDir || cfg.Index.Sources[0].Name != "work" ||
+		cfg.Index.Sources[1].Paths[0] != personalDir || cfg.Index.Sources[1].Name != "personal" {
+		t.Fatalf("expected both detected claude accounts (no backup) with suggested names, got %+v", cfg.Index.Sources)
+	}
+	for _, dir := range []string{workDir, personalDir} {
+		if _, err := os.Stat(filepath.Join(dir, "skills", "isess", "SKILL.md")); err != nil {
+			t.Fatalf("expected skill installed in %s: %v", dir, err)
+		}
+	}
+	if !serviceInstalled {
+		t.Fatalf("expected service install with --yes")
+	}
+
+	// Re-running with --source replaces the sources and keeps everything else.
+	out.Reset()
+	opts = &setupOptions{
+		yes:          true,
+		sources:      []string{"claude/personal=~/.claude.personal"},
+		localSources: []string{"claude/work=~/.claude"},
+		skipSkill:    true,
+		skipIndex:    true,
+		skipService:  true,
+	}
+	if err := runSetup(context.Background(), cmd, &appFlags{configPath: cfgPath, dbPath: dbPath}, opts, deps); err != nil {
+		t.Fatalf("runSetup --source: %v\n%s", err, out.String())
+	}
+	cfg, err = config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MachineName != "agent-box" || cfg.Sync.FolderPath != syncDir || !cfg.Sync.Encryption.Enabled() {
+		t.Fatalf("expected re-run to keep existing settings, got %+v", cfg)
+	}
+	if len(cfg.Index.Sources) != 2 ||
+		cfg.Index.Sources[0].Name != "personal" || !cfg.Index.Sources[0].SyncEnabled() ||
+		cfg.Index.Sources[1].Name != "work" || cfg.Index.Sources[1].SyncEnabled() {
+		t.Fatalf("expected sources from flags (work local-only), got %+v", cfg.Index.Sources)
+	}
+}
+
+func TestSetupFlagValidation(t *testing.T) {
+	home := t.TempDir()
+	isolateSetupEnv(t, home)
+	deps := setupDeps{homeDir: home, getenv: func(string) string { return "" }, goos: "linux"}
+	flags := &appFlags{configPath: filepath.Join(home, "config.toml"), dbPath: filepath.Join(home, "index.db")}
+
+	for name, tc := range map[string]struct {
+		opts setupOptions
+		want string
+	}{
+		"folder+s3":          {setupOptions{yes: true, syncFolder: home, s3Bucket: "b"}, "mutually exclusive"},
+		"no-sync+encrypt":    {setupOptions{yes: true, noSync: true, encrypt: true}, "require a sync destination"},
+		"encrypt w/o sync":   {setupOptions{yes: true, encrypt: true}, "require a sync destination"},
+		"bad source":         {setupOptions{yes: true, sources: []string{"claude"}}, "expected agent[/name]=path"},
+		"unknown agent":      {setupOptions{yes: true, sources: []string{"vim=~/.vim"}}, "unknown agent"},
+		"s3 without bucket":  {setupOptions{yes: true, s3RegionSet: true, s3Region: "auto"}, "--sync-s3-bucket is required"},
+		"no tty without yes": {setupOptions{}, "isess setup --yes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.SetOut(io.Discard)
+			cmd.SetIn(strings.NewReader(""))
+			opts := tc.opts
+			err := runSetup(context.Background(), cmd, flags, &opts, deps)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
 }
