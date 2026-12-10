@@ -181,20 +181,22 @@ func (s *FolderStore) Delete(ctx context.Context, key string) error {
 }
 
 // OpenRaw opens the underlying configured SyncStore without encryption wrapping.
-func OpenRaw(cfg config.SyncConfig) (SyncStore, error) {
+func OpenRaw(ctx context.Context, cfg config.SyncConfig) (SyncStore, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {
 	case "":
-		return nil, fmt.Errorf("sync is not configured; run `isess init --sync-folder <dir>` or set [sync] in %s", config.DefaultConfigPath())
+		return nil, fmt.Errorf("sync is not configured; run `isess init --sync-folder <dir>` or `isess init --sync-s3-bucket <bucket>`, or set [sync] in %s", config.DefaultConfigPath())
 	case "folder":
 		return NewFolderStore(cfg.FolderPath)
+	case "s3":
+		return NewS3Store(ctx, cfg.S3)
 	default:
-		return nil, fmt.Errorf("unsupported sync backend %q (supported: folder)", cfg.Backend)
+		return nil, fmt.Errorf("unsupported sync backend %q (supported: folder, s3)", cfg.Backend)
 	}
 }
 
 // Open opens the configured SyncStore and wraps it with age encryption when enabled.
 func Open(ctx context.Context, cfg config.SyncConfig) (SyncStore, error) {
-	raw, err := OpenRaw(cfg)
+	raw, err := OpenRaw(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

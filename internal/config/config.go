@@ -85,12 +85,65 @@ func (e EncryptionConfig) Enabled() bool {
 	return strings.ToLower(strings.TrimSpace(e.Method)) != ""
 }
 
+// S3Config configures an S3 or S3-compatible object storage sync backend
+// (AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces, Wasabi,
+// Tigris, Garage, Ceph, etc.).
+type S3Config struct {
+	Bucket                 string   `toml:"bucket,omitempty" json:"bucket,omitempty"`
+	Prefix                 string   `toml:"prefix,omitempty" json:"prefix,omitempty"`
+	Region                 string   `toml:"region,omitempty" json:"region,omitempty"`
+	Endpoint               string   `toml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	ForcePathStyle         *bool    `toml:"force_path_style,omitempty" json:"force_path_style,omitempty"`
+	Profile                string   `toml:"profile,omitempty" json:"profile,omitempty"`
+	AccessKeyID            string   `toml:"access_key_id,omitempty" json:"access_key_id,omitempty"`
+	SecretAccessKey        string   `toml:"secret_access_key,omitempty" json:"-"`
+	SecretAccessKeyCommand []string `toml:"secret_access_key_command,omitempty" json:"secret_access_key_command,omitempty"`
+	SessionToken           string   `toml:"session_token,omitempty" json:"-"`
+}
+
 // SyncConfig configures cross-machine synchronization.
 type SyncConfig struct {
-	Backend          string           `toml:"backend" json:"backend"`                     // "" (disabled) or "folder"
+	Backend          string           `toml:"backend" json:"backend"`                     // "" (disabled), "folder", or "s3"
 	FolderPath       string           `toml:"folder_path,omitempty" json:"folder_path"`   // path inside iCloud / Syncthing / Dropbox / local dir
+	S3               S3Config         `toml:"s3,omitempty" json:"s3,omitempty"`           // S3 / S3-compatible object storage settings
 	CompactThreshold int              `toml:"compact_threshold" json:"compact_threshold"` // compact deltas after N files (default 25)
 	Encryption       EncryptionConfig `toml:"encryption,omitempty" json:"encryption"`     // optional client-side encryption for synced objects
+}
+
+// IsConfigured reports whether a sync backend and its required target are set.
+func (s SyncConfig) IsConfigured() bool {
+	switch strings.ToLower(strings.TrimSpace(s.Backend)) {
+	case "folder":
+		return strings.TrimSpace(s.FolderPath) != ""
+	case "s3":
+		return strings.TrimSpace(s.S3.Bucket) != ""
+	default:
+		return false
+	}
+}
+
+// TargetSummary returns a concise human-readable description of the configured
+// sync destination (directory path for folder, s3://bucket[/prefix] for s3).
+func (s SyncConfig) TargetSummary() string {
+	switch strings.ToLower(strings.TrimSpace(s.Backend)) {
+	case "folder":
+		return s.FolderPath
+	case "s3":
+		bucket := strings.TrimSpace(s.S3.Bucket)
+		if bucket == "" {
+			return ""
+		}
+		target := "s3://" + bucket
+		if p := strings.Trim(strings.TrimSpace(s.S3.Prefix), "/"); p != "" {
+			target += "/" + p
+		}
+		if ep := strings.TrimSpace(s.S3.Endpoint); ep != "" {
+			target += " @ " + ep
+		}
+		return target
+	default:
+		return ""
+	}
 }
 
 // DaemonConfig controls background watching and periodic sync.
@@ -293,7 +346,17 @@ func (c *Config) normalize() {
 		}
 		c.Index.Sources = sources
 	}
+	c.Sync.Backend = strings.ToLower(strings.TrimSpace(c.Sync.Backend))
 	c.Sync.FolderPath = expandTrimmed(c.Sync.FolderPath)
+	c.Sync.S3.Bucket = strings.TrimSpace(c.Sync.S3.Bucket)
+	c.Sync.S3.Prefix = strings.Trim(strings.TrimSpace(c.Sync.S3.Prefix), "/")
+	c.Sync.S3.Region = strings.TrimSpace(c.Sync.S3.Region)
+	c.Sync.S3.Endpoint = strings.TrimRight(strings.TrimSpace(c.Sync.S3.Endpoint), "/")
+	c.Sync.S3.Profile = strings.TrimSpace(c.Sync.S3.Profile)
+	c.Sync.S3.AccessKeyID = strings.TrimSpace(c.Sync.S3.AccessKeyID)
+	c.Sync.S3.SecretAccessKey = strings.TrimSpace(c.Sync.S3.SecretAccessKey)
+	c.Sync.S3.SessionToken = strings.TrimSpace(c.Sync.S3.SessionToken)
+	c.Sync.S3.SecretAccessKeyCommand = cleanStrings(c.Sync.S3.SecretAccessKeyCommand)
 	if c.Sync.CompactThreshold <= 0 {
 		c.Sync.CompactThreshold = 25
 	}
