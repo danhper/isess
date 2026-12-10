@@ -47,6 +47,20 @@ go build -o isess ./cmd/isess
 ./isess service status
 ```
 
+### Profiling the daemon
+
+Set `ISESS_PPROF` to a listen address to expose Go's `net/http/pprof` endpoints and log the wall time, bytes allocated, and live heap of every index/sync pass. Profiling is off when the variable is unset.
+
+```bash
+ISESS_PPROF=127.0.0.1:6061 ./isess daemon
+# or, for the systemd user service:
+systemctl --user edit isess   # add: [Service]\nEnvironment=ISESS_PPROF=127.0.0.1:6061
+systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
+
+go tool pprof -sample_index=alloc_space -top ./isess http://127.0.0.1:6061/debug/pprof/allocs
+go tool pprof -top ./isess 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
+```
+
 ## S3-Compatible Sync
 
 In addition to synced folders (`backend = "folder"`), `isess` supports syncing directly to Amazon S3 or any S3-compatible object storage (**Cloudflare R2**, **MinIO**, **Backblaze B2**, **DigitalOcean Spaces**, **Wasabi**, **Tigris**, **Garage**, **Ceph**, etc.):
