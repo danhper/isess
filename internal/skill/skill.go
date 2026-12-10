@@ -199,9 +199,13 @@ func (m *Manager) Targets() []Target {
 					}
 				case vendors.Antigravity:
 					base := filepath.Base(p)
-					if (base == "antigravity" || base == "antigravity-cli") && filepath.Base(filepath.Dir(p)) == ".gemini" {
+					parentBase := filepath.Base(filepath.Dir(p))
+					switch {
+					case (base == "antigravity" || base == "antigravity-cli") && parentBase == ".gemini":
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
-					} else {
+					case base == "agy-sessions" || parentBase == "agy-sessions":
+						skillsParent = filepath.Join(home, ".gemini", "config")
+					default:
 						skillsParent = p
 					}
 				}
