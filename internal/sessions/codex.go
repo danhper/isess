@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danhper/isess/internal/model"
@@ -60,6 +61,19 @@ func isCodexRollout(name string) bool {
 	return strings.HasPrefix(name, "rollout-") && (strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.zst"))
 }
 
+// zstdDecoders pools synchronous, low-memory zstd decoders. A default
+// zstd.NewReader starts async goroutines and allocates multi-MB history
+// buffers, which dominated daemon allocations when opening ~1k rollouts per pass.
+var zstdDecoders = sync.Pool{
+	New: func() any {
+		d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+		if err != nil {
+			return nil
+		}
+		return d
+	},
+}
+
 func openCodexRollout(path string) (io.ReadCloser, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -68,8 +82,13 @@ func openCodexRollout(path string) (io.ReadCloser, error) {
 	if !strings.HasSuffix(path, ".jsonl.zst") {
 		return f, nil
 	}
-	dec, err := zstd.NewReader(f)
-	if err != nil {
+	dec, _ := zstdDecoders.Get().(*zstd.Decoder)
+	if dec == nil {
+		_ = f.Close()
+		return nil, errors.New("creating zstd decoder")
+	}
+	if err := dec.Reset(f); err != nil {
+		dec.Close()
 		_ = f.Close()
 		return nil, err
 	}
@@ -83,8 +102,60 @@ type zstdReadCloser struct {
 
 func (z *zstdReadCloser) Read(p []byte) (int, error) { return z.dec.Read(p) }
 func (z *zstdReadCloser) Close() error {
-	z.dec.Close()
+	if z.dec != nil {
+		if z.dec.Reset(nil) == nil {
+			zstdDecoders.Put(z.dec)
+		} else {
+			z.dec.Close()
+		}
+		z.dec = nil
+	}
 	return z.file.Close()
+}
+
+// codexHeaderCache memoizes rollout session_meta by path, keyed on size and
+// mtime, so unchanged rollouts are not reopened on every daemon pass.
+var codexHeaderCache = struct {
+	sync.Mutex
+	m map[string]codexHeaderEntry
+}{m: map[string]codexHeaderEntry{}}
+
+type codexHeaderEntry struct {
+	size int64
+	mod  int64
+	meta *codexSessionMeta
+}
+
+// cachedCodexHeader returns the rollout's session_meta, re-reading the file
+// only when its size or mtime changed. seen collects visited paths so stale
+// cache entries can be pruned after a discovery pass.
+func cachedCodexHeader(path string, info fs.FileInfo, seen map[string]bool) (*codexSessionMeta, error) {
+	seen[path] = true
+	size, mod := info.Size(), info.ModTime().UnixNano()
+	codexHeaderCache.Lock()
+	e, ok := codexHeaderCache.m[path]
+	codexHeaderCache.Unlock()
+	if ok && e.size == size && e.mod == mod {
+		return e.meta, nil
+	}
+	meta, err := readCodexHeader(path)
+	if err != nil {
+		return nil, err
+	}
+	codexHeaderCache.Lock()
+	codexHeaderCache.m[path] = codexHeaderEntry{size: size, mod: mod, meta: meta}
+	codexHeaderCache.Unlock()
+	return meta, nil
+}
+
+func pruneCodexHeaderCache(prefix string, seen map[string]bool) {
+	codexHeaderCache.Lock()
+	defer codexHeaderCache.Unlock()
+	for p := range codexHeaderCache.m {
+		if strings.HasPrefix(p, prefix) && !seen[p] {
+			delete(codexHeaderCache.m, p)
+		}
+	}
 }
 
 func readCodexHeader(path string) (*codexSessionMeta, error) {
@@ -150,7 +221,8 @@ func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns, noDef
 		}
 
 		var entries []entry
-		_ = filepath.WalkDir(sessionsDir, func(p string, d fs.DirEntry, err error) error {
+		seenPaths := map[string]bool{}
+		walkErr := filepath.WalkDir(sessionsDir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !isCodexRollout(d.Name()) {
 				return nil
 			}
@@ -158,7 +230,7 @@ func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns, noDef
 			if ierr != nil {
 				return nil
 			}
-			meta, merr := readCodexHeader(p)
+			meta, merr := cachedCodexHeader(p, info, seenPaths)
 			if merr != nil {
 				warnings = append(warnings, fmt.Sprintf("discover %s: %v", p, merr))
 				return nil
@@ -166,6 +238,9 @@ func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns, noDef
 			entries = append(entries, entry{path: p, mod: info.ModTime().UTC(), meta: meta})
 			return nil
 		})
+		if walkErr == nil {
+			pruneCodexHeaderCache(sessionsDir+string(filepath.Separator), seenPaths)
+		}
 
 		childrenByParent := map[string][]entry{}
 		for _, e := range entries {

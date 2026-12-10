@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danhper/isess/internal/model"
@@ -122,7 +123,7 @@ func discoverCursor(storePaths, projectsDirs []string, since time.Time, noDefaul
 		if !since.IsZero() && info.ModTime().UTC().Before(since) {
 			continue
 		}
-		cs, err := discoverCursorStore(sp, info.ModTime().UTC(), since, seenIDs)
+		cs, err := cachedCursorStore(sp, info, since, seenIDs)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("discover %s: %v", sp, err))
 			continue
@@ -148,6 +149,58 @@ func discoverCursor(storePaths, projectsDirs []string, since time.Time, noDefaul
 		out = append(out, cs...)
 	}
 	return out, warnings
+}
+
+// cursorStoreCache memoizes discovery results per state.vscdb, keyed on the
+// size and mtime of the store and its WAL. Re-reading and re-marshalling every
+// composer on each daemon pass dominated allocations even when Cursor was idle.
+var cursorStoreCache = struct {
+	sync.Mutex
+	m map[string]cursorStoreEntry
+}{m: map[string]cursorStoreEntry{}}
+
+type cursorStoreEntry struct {
+	key string
+	out []Discovered
+}
+
+func cursorStoreKey(storePath string, info os.FileInfo, since time.Time) string {
+	key := fmt.Sprintf("%d:%d:%d", info.Size(), info.ModTime().UnixNano(), since.UnixNano())
+	if wi, err := os.Stat(storePath + "-wal"); err == nil {
+		key += fmt.Sprintf(":%d:%d", wi.Size(), wi.ModTime().UnixNano())
+	}
+	return key
+}
+
+func cachedCursorStore(storePath string, info os.FileInfo, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {
+	key := cursorStoreKey(storePath, info, since)
+	cursorStoreCache.Lock()
+	e, ok := cursorStoreCache.m[storePath]
+	cursorStoreCache.Unlock()
+	if !ok || e.key != key {
+		// Discover with a private seen set so the cached result is complete;
+		// the caller's seenIDs is applied below.
+		all, err := discoverCursorStore(storePath, info.ModTime().UTC(), since, map[string]bool{})
+		if err != nil {
+			return nil, err
+		}
+		// Only cache when the store didn't change while we read it.
+		if ni, err := os.Stat(storePath); err == nil && cursorStoreKey(storePath, ni, since) == key {
+			cursorStoreCache.Lock()
+			cursorStoreCache.m[storePath] = cursorStoreEntry{key: key, out: all}
+			cursorStoreCache.Unlock()
+		}
+		e.out = all
+	}
+	out := make([]Discovered, 0, len(e.out))
+	for _, d := range e.out {
+		if seenIDs[d.SessionID] {
+			continue
+		}
+		seenIDs[d.SessionID] = true
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 func discoverCursorStore(storePath string, fileMod, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {

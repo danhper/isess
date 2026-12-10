@@ -45,6 +45,20 @@ go build -o isess ./cmd/isess
 ./isess service status
 ```
 
+### Profiling the daemon
+
+Set `ISESS_PPROF` to a listen address to expose Go's `net/http/pprof` endpoints and log the wall time, bytes allocated, and live heap of every index/sync pass. Profiling is off when the variable is unset.
+
+```bash
+ISESS_PPROF=127.0.0.1:6061 ./isess daemon
+# or, for the systemd user service:
+systemctl --user edit isess   # add: [Service]\nEnvironment=ISESS_PPROF=127.0.0.1:6061
+systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
+
+go tool pprof -sample_index=alloc_space -top ./isess http://127.0.0.1:6061/debug/pprof/allocs
+go tool pprof -top ./isess 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
+```
+
 ## Sync Encryption (`age`)
 
 Synced session archives (`*.jsonl.gz.age`) can be client-side encrypted at rest using [`age`](https://age-encryption.org/) while keeping the local SQLite + FTS5 DB (`index.db`) unencrypted for fast local search. Both standard `age` keys (X25519 / hybrid) and SSH keys (`ssh-ed25519` / `ssh-rsa`) are supported:

@@ -79,6 +79,8 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		fmt.Fprintf(logOut, "%s [isess] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
 	}
 
+	profiling := startPprof(logf) != ""
+
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("creating fsnotify watcher: %w", err)
@@ -163,6 +165,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 		defer lk.Release()
 
+		if profiling {
+			defer beginPass().end(logf, "index")
+		}
 		rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
 		if err != nil {
 			logf("index error: %v", err)
@@ -185,6 +190,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 		defer lk.Release()
 
+		if profiling {
+			defer beginPass().end(logf, "sync")
+		}
 		rep, err := eng.Sync(ctx)
 		if err != nil {
 			logf("sync error: %v", err)
