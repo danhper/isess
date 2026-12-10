@@ -188,7 +188,7 @@ Notes:
   (` + "`age`" + ` cannot decrypt via ` + "`ssh-agent`" + `); use a dedicated age key file (` + "`0600`" + `)
   or ` + "`identity_command`" + ` (OS keychain).
 - When migrating a machine that already has a running daemon, restart the service
-  (` + "`isess service install`" + `) right after enabling encryption and then verify
+  (` + "`isess service restart`" + `) right after enabling encryption and then verify
   ` + "`isess encryption status`" + ` reports ` + "`plaintext=0`" + ` (re-run ` + "`isess encryption migrate`" + `
   if an older daemon pushed any stray plaintext files before restarting).
 
@@ -215,7 +215,7 @@ When configuring isess on behalf of a user:
      isess status              # confirm every source path is detected
      isess skill install --all # non-interactive (bare ` + "`skill install`" + ` prompts)
      isess index               # use ` + "`--agent <agent> --full`" + ` to backfill newly added account names
-     isess service install     # restart daemon so it watches new dirs & uses updated encryption config
+     isess service restart     # restart daemon (or ` + "`isess service install`" + ` if not installed yet)
      isess encryption migrate  # if migrating existing plaintext sync files; confirm plaintext=0
      isess sync                # if [sync] is configured
 `
@@ -727,8 +727,11 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	fmt.Fprintln(out)
 	svcLabel := "Install and start the background auto-indexer service (launchd/systemd)?"
 	if deps.serviceStatus != nil {
-		if st, err := deps.serviceStatus(); err == nil && strings.Contains(strings.ToLower(st), "running") {
-			svcLabel = "Restart the background auto-indexer service so it watches updated sources?"
+		if st, err := deps.serviceStatus(); err == nil {
+			lower := strings.ToLower(st)
+			if strings.Contains(lower, "running") || strings.Contains(lower, "(active)") {
+				svcLabel = "Restart the background auto-indexer service so it watches updated sources?"
+			}
 		}
 	}
 	doService, err := prompter.PromptYesNo(svcLabel, true)
