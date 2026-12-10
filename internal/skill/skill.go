@@ -204,8 +204,8 @@ func (m *Manager) Targets() []Target {
 					switch {
 					case (base == "antigravity" || base == "antigravity-cli") && parentBase == ".gemini":
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
-					case base == agytranscript.OrcaContainerName || parentBase == agytranscript.OrcaContainerName:
-						// Orca's agy-sessions (or one of its per-session roots) has no
+					case base == agytranscript.OrcaContainerName || parentBase == agytranscript.OrcaContainerName || agytranscript.IsContainer(p):
+						// Orca's agy-sessions (or another container of per-session roots) has no
 						// shared skills dir; Antigravity reads ~/.gemini/config/skills.
 						skillsParent = filepath.Join(home, ".gemini", "config")
 					default:
@@ -260,11 +260,7 @@ func (m *Manager) Targets() []Target {
 		filepath.Join(home, ".gemini"),
 		agySkillsRoot,
 	}
-	if m.goos() == "darwin" {
-		agyDetect = append(agyDetect, filepath.Join(home, "Library", "Application Support", "orca", "agy-sessions"))
-	} else {
-		agyDetect = append(agyDetect, filepath.Join(home, ".config", "orca", "agy-sessions"))
-	}
+	agyDetect = append(agyDetect, agytranscript.OrcaContainerDirs(home, m.goos(), m.getenv)...)
 	targets = append(targets, mkTarget("antigravity", "", "Antigravity", []string{"agy", "gemini"}, agySkillsRoot, agyDetect))
 
 	return targets

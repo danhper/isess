@@ -340,3 +340,26 @@ func TestManagerOrcaAgyContainerSharesGeminiTarget(t *testing.T) {
 		t.Fatalf("expected only the ~/.gemini/config target, got %+v", targets)
 	}
 }
+
+func TestManagerDetectsLinuxLocalShareOrcaAgyContainer(t *testing.T) {
+	home := t.TempDir()
+	container := filepath.Join(home, ".local", "share", "orca", "agy-sessions")
+	if err := os.MkdirAll(container, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{
+		HomeDir: home,
+		Getenv:  func(string) string { return "" },
+		GOOS:    "linux",
+		Content: []byte("# skill\n"),
+	}
+	var found bool
+	for _, st := range mgr.Status() {
+		if st.Agent == "antigravity" {
+			found = st.Detected
+		}
+	}
+	if !found {
+		t.Fatalf("expected antigravity to be detected via ~/.local/share/orca/agy-sessions")
+	}
+}

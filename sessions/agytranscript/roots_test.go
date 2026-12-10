@@ -88,13 +88,22 @@ func TestOrcaContainerDirs(t *testing.T) {
 		t.Fatalf("darwin: %v", got)
 	}
 	env := func(k string) string {
-		if k == "XDG_DATA_HOME" {
-			return "/xdg"
+		switch k {
+		case "XDG_DATA_HOME":
+			return "/xdg-data"
+		case "XDG_CONFIG_HOME":
+			return "/xdg-cfg"
+		default:
+			return ""
 		}
-		return ""
 	}
 	got := OrcaContainerDirs(home, "linux", env)
-	want := []string{"/xdg/orca/agy-sessions", "/h/.local/share/orca/agy-sessions", "/h/.config/orca/agy-sessions"}
+	want := []string{
+		"/xdg-data/orca/agy-sessions",
+		"/xdg-cfg/orca/agy-sessions",
+		"/h/.local/share/orca/agy-sessions",
+		"/h/.config/orca/agy-sessions",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("linux: %v", got)
 	}
