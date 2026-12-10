@@ -6,15 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danhper/isess/internal/model"
-	"github.com/danhper/isess/sessions/agysession"
-	"github.com/danhper/isess/sessions/agytranscript"
-	cmodel "github.com/danhper/isess/sessions/collector/model"
-	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/internal/sessions"
 )
 
-func TestFromGraphAntigravityUnwrapsPromptToolArgsAndInfersWorkspace(t *testing.T) {
+func TestAntigravityUnwrapsPromptToolArgsAndInfersWorkspace(t *testing.T) {
 	repoDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -35,23 +33,18 @@ func TestFromGraphAntigravityUnwrapsPromptToolArgsAndInfersWorkspace(t *testing.
 {"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-10T13:35:56Z","content":"Created At: 2026-12-10T13:35:56Z\nCompleted At: 2026-12-10T13:35:56Z\nCommand exited with code 0.\nOn branch main"}
 `
 
-	steps, torn, err := agytranscript.Decode(bytes.NewBufferString(input))
-	if err != nil || torn {
-		t.Fatalf("Decode: err=%v torn=%v", err, torn)
-	}
-	g, _, err := agysession.Build(&agytranscript.Transcript{
-		ConversationID: "conv-live",
-		Path:           "/home/daniel/.gemini/antigravity-cli/brain/conv-live/.system_generated/logs/transcript.jsonl",
-		Steps:          steps,
-	})
+	bundle, err := sessions.ParseAntigravityReader(
+		bytes.NewBufferString(input),
+		"conv-live",
+		"/home/daniel/.gemini/antigravity-cli/brain/conv-live/.system_generated/logs/transcript.jsonl",
+		"",
+		time.Time{},
+		nil,
+		model.FinalizeOptions{MachineID: "m1", MachineName: "test"},
+	)
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("ParseAntigravityReader: %v", err)
 	}
-
-	bundle := model.FromGraph(cmodel.Session{
-		Source:    vendors.Antigravity,
-		SessionID: "conv-live",
-	}, g, model.FlattenOptions{MachineID: "m1", MachineName: "test"})
 
 	if bundle.Session.Title != "Does agy support look correct?" {
 		t.Fatalf("Title = %q, want %q", bundle.Session.Title, "Does agy support look correct?")

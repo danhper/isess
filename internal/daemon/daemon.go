@@ -14,10 +14,9 @@ import (
 
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
-	"github.com/danhper/isess/internal/sync/backend"
-	"github.com/danhper/isess/sessions/vendors"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -132,7 +131,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			return nil
 		}
 		lastSyncInitAttempt = time.Now()
-		eng, err := backend.NewEngine(ctx, cfg, st)
+		eng, err := isync.NewEngineFromConfig(ctx, cfg, st)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -310,11 +309,11 @@ func watchDirectories(cfg config.Config) []string {
 		}
 	}
 
-	var wantAgents map[vendors.Slug]bool
+	var wantAgents map[string]bool
 	if len(cfg.Index.Agents) > 0 {
-		wantAgents = make(map[vendors.Slug]bool, len(cfg.Index.Agents))
+		wantAgents = make(map[string]bool, len(cfg.Index.Agents))
 		for _, a := range cfg.Index.Agents {
-			if slug, ok := config.ParseAgentSlug(a); ok {
+			if slug, ok := model.ParseAgent(a); ok {
 				wantAgents[slug] = true
 			}
 		}

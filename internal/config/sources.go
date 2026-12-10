@@ -6,33 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/danhper/isess/sessions/agytranscript"
-	"github.com/danhper/isess/sessions/cursortranscript"
-	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/sessions"
 )
 
-var allAgents = []vendors.Slug{
-	vendors.ClaudeCode,
-	vendors.Codex,
-	vendors.Cursor,
-	vendors.Antigravity,
-}
-
-// ParseAgentSlug normalizes a user-supplied agent name or alias to a canonical
-// vendors.Slug.
-func ParseAgentSlug(raw string) (vendors.Slug, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "claude", "claude-code", "claude_code", "claudecode":
-		return vendors.ClaudeCode, true
-	case "codex", "openai-codex":
-		return vendors.Codex, true
-	case "cursor", "cursor_ide", "cursor_cli", "cursor-cli":
-		return vendors.Cursor, true
-	case "agy", "antigravity", "gemini":
-		return vendors.Antigravity, true
-	default:
-		return "", false
-	}
+// ParseAgentSlug normalizes a user-supplied agent name or alias to a canonical agent slug.
+func ParseAgentSlug(raw string) (string, bool) {
+	return model.ParseAgent(raw)
 }
 
 func (c *Config) validate() error {
@@ -106,7 +86,7 @@ func evalExistingSymlinks(p string) string {
 // [[index.sources]] (when configured, only those sources are used) or falling
 // back to env vars and OS defaults when [[index.sources]] is empty.
 type ResolvedSource struct {
-	Agent       vendors.Slug
+	Agent       string
 	Account     string   // optional account label (e.g. "work", "personal"); empty for default
 	RootDirs    []string // agent root directories (e.g. ~/.claude, ~/.codex, ~/.cursor) if applicable
 	SyncEnabled bool
@@ -142,22 +122,22 @@ func (s ResolvedSource) DetectedPaths() []string {
 	}
 
 	switch s.Agent {
-	case vendors.ClaudeCode:
+	case model.AgentClaudeCode:
 		for _, p := range s.ClaudeProjectsDirs {
 			addIfExists(p)
 		}
-	case vendors.Codex:
+	case model.AgentCodex:
 		for _, h := range s.CodexHomeDirs {
 			addIfExists(filepath.Join(h, "sessions"))
 		}
-	case vendors.Cursor:
+	case model.AgentCursor:
 		for _, p := range s.CursorStorePaths {
 			addIfExists(p)
 		}
 		for _, p := range s.CursorProjectsDirs {
 			addIfExists(p)
 		}
-	case vendors.Antigravity:
+	case model.AgentAntigravity:
 		for _, r := range s.AntigravityRoots {
 			addIfExists(r)
 		}
@@ -184,15 +164,15 @@ func (s ResolvedSource) WatchDirs() []string {
 	}
 
 	switch s.Agent {
-	case vendors.ClaudeCode:
+	case model.AgentClaudeCode:
 		for _, p := range s.ClaudeProjectsDirs {
 			addDirOrParent(p, filepath.Dir(p))
 		}
-	case vendors.Codex:
+	case model.AgentCodex:
 		for _, h := range s.CodexHomeDirs {
 			addDirOrParent(filepath.Join(h, "sessions"), h)
 		}
-	case vendors.Cursor:
+	case model.AgentCursor:
 		for _, p := range s.CursorStorePaths {
 			if info, err := os.Stat(p); err == nil {
 				if info.IsDir() {
@@ -205,13 +185,11 @@ func (s ResolvedSource) WatchDirs() []string {
 		for _, p := range s.CursorProjectsDirs {
 			addDirOrParent(p, filepath.Dir(p))
 		}
-	case vendors.Antigravity:
-		// Watch containers (Orca agy-sessions) themselves so new per-session
-		// roots are noticed, plus every root currently inside them.
+	case model.AgentAntigravity:
 		roots := append([]string(nil), s.AntigravityRoots...)
 		for _, r := range s.AntigravityRoots {
-			if agytranscript.IsContainer(r) {
-				roots = append(roots, agytranscript.ExpandRoots([]string{r})...)
+			if sessions.IsAntigravityContainer(r) {
+				roots = append(roots, sessions.ExpandAntigravityRoots([]string{r})...)
 			}
 		}
 		for _, r := range roots {
@@ -233,7 +211,7 @@ func (s ResolvedSource) WatchDirs() []string {
 // for all supported agents are returned.
 func ResolveSources(cfg Config) ([]ResolvedSource, error) {
 	home, _ := os.UserHomeDir()
-	return resolveSourcesWith(cfg, home, os.Getenv, cursortranscript.DefaultStorePath, agytranscript.DefaultRoots)
+	return resolveSourcesWith(cfg, home, os.Getenv, sessions.DefaultCursorStorePath, sessions.DefaultAntigravityRoots)
 }
 
 func resolveSourcesWith(
@@ -257,13 +235,13 @@ func resolveSourcesWith(
 	}
 
 	var out []ResolvedSource
-	for _, slug := range allAgents {
+	for _, slug := range model.AllAgents {
 		out = append(out, resolveDefaultSource(slug, home, getenv, defaultCursorStore, defaultAgyRoots))
 	}
 	return out, nil
 }
 
-func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource {
+func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 	rs := ResolvedSource{
 		Agent:       slug,
 		Account:     strings.TrimSpace(sc.Name),
@@ -273,7 +251,7 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 
 	for _, p := range sc.AllPaths() {
 		switch slug {
-		case vendors.ClaudeCode:
+		case model.AgentClaudeCode:
 			if filepath.Base(p) == "projects" {
 				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, p)
 				rs.RootDirs = append(rs.RootDirs, filepath.Dir(p))
@@ -282,7 +260,7 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, filepath.Join(p, "projects"))
 			}
 
-		case vendors.Codex:
+		case model.AgentCodex:
 			if filepath.Base(p) == "sessions" {
 				parent := filepath.Dir(p)
 				rs.CodexHomeDirs = append(rs.CodexHomeDirs, parent)
@@ -292,7 +270,7 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 				rs.RootDirs = append(rs.RootDirs, p)
 			}
 
-		case vendors.Cursor:
+		case model.AgentCursor:
 			if strings.HasSuffix(strings.ToLower(p), ".vscdb") {
 				rs.CursorStorePaths = append(rs.CursorStorePaths, p)
 			} else if filepath.Base(p) == "projects" {
@@ -313,7 +291,7 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 				}
 			}
 
-		case vendors.Antigravity:
+		case model.AgentAntigravity:
 			rs.RootDirs = append(rs.RootDirs, p)
 			rs.AntigravityRoots = append(rs.AntigravityRoots, p)
 		}
@@ -329,7 +307,7 @@ func resolveConfiguredSource(slug vendors.Slug, sc SourceConfig) ResolvedSource 
 }
 
 func resolveDefaultSource(
-	slug vendors.Slug,
+	slug string,
 	home string,
 	getenv func(string) string,
 	defaultCursorStore func() string,
@@ -341,7 +319,7 @@ func resolveDefaultSource(
 	}
 
 	switch slug {
-	case vendors.ClaudeCode:
+	case model.AgentClaudeCode:
 		switch {
 		case strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")) != "":
 			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")), home))
@@ -353,7 +331,7 @@ func resolveDefaultSource(
 			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
 		}
 
-	case vendors.Codex:
+	case model.AgentCodex:
 		switch {
 		case strings.TrimSpace(getenv("CODEX_HOME")) != "":
 			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CODEX_HOME")), home))
@@ -365,7 +343,7 @@ func resolveDefaultSource(
 			rs.RootDirs = []string{root}
 		}
 
-	case vendors.Cursor:
+	case model.AgentCursor:
 		if defaultCursorStore != nil {
 			if def := defaultCursorStore(); def != "" {
 				if _, err := os.Stat(def); err == nil {
@@ -379,7 +357,7 @@ func resolveDefaultSource(
 			rs.CursorProjectsDirs = []string{filepath.Join(root, "projects")}
 		}
 
-	case vendors.Antigravity:
+	case model.AgentAntigravity:
 		if defaultAgyRoots != nil {
 			rs.AntigravityRoots = defaultAgyRoots()
 		}

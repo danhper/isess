@@ -14,12 +14,10 @@ import (
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
 	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/sessions"
 	"github.com/danhper/isess/internal/skill"
-	"github.com/danhper/isess/internal/sync/agecrypt"
-	"github.com/danhper/isess/internal/sync/backend"
-	"github.com/danhper/isess/internal/sync/folder"
-	"github.com/danhper/isess/sessions/agytranscript"
-	"github.com/danhper/isess/sessions/vendors"
+	isync "github.com/danhper/isess/internal/sync"
 	"github.com/danhper/isess/skills"
 	"github.com/spf13/cobra"
 )
@@ -336,8 +334,8 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	var remoteRequiresAge bool
 	if syncConfigured {
 		syncAbs := expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)
-		if rawStore, rerr := folder.New(syncAbs); rerr == nil {
-			if insp, ierr := agecrypt.InspectStore(ctx, rawStore); ierr == nil {
+		if rawStore, rerr := isync.NewFolderStore(syncAbs); rerr == nil {
+			if insp, ierr := isync.InspectStore(ctx, rawStore); ierr == nil {
 				remotePlaintextCount = len(insp.PlaintextKeys)
 				remoteRequiresAge = insp.HasFormat && insp.Format.Encryption == "age"
 			}
@@ -375,7 +373,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			cfg.Sync.Encryption.Method = "age"
 			if strings.EqualFold(strings.TrimSpace(keyVal), "keychain") {
 				if len(cfg.Sync.Encryption.IdentityCommand) == 0 {
-					kcCmd, kcerr := agecrypt.DefaultKeychainCommandForOS(deps.goos)
+					kcCmd, kcerr := isync.DefaultKeychainCommandForOS(deps.goos)
 					if kcerr != nil {
 						return kcerr
 					}
@@ -396,7 +394,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				cfg.Sync.Encryption.IdentityCommand = nil
 				if _, statErr := os.Stat(expandedKey); os.IsNotExist(statErr) {
 					if !remoteRequiresAge {
-						id, gerr := agecrypt.GenerateIdentityFile(expandedKey, false)
+						id, gerr := isync.GenerateIdentityFile(expandedKey, false)
 						if gerr != nil {
 							return gerr
 						}
@@ -545,7 +543,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 				fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
 				continue
 			}
-			agKey := setupAgentKey(slug)
+			agKey := model.ConfigAgentKey(slug)
 			defaultAgent = agKey
 			defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
 			rawPaths, err := prompter.PromptLine(fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath, sourcePathCompleter)
@@ -690,11 +688,11 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 					return merr
 				}
 				if doMigrate {
-					if rawStore, rerr := backend.OpenRaw(cfg.Sync); rerr != nil {
+					if rawStore, rerr := isync.OpenRaw(cfg.Sync); rerr != nil {
 						fmt.Fprintf(out, "  migration skipped: %v\n", rerr)
-					} else if ks, kerr := agecrypt.LoadKeySet(ctx, cfg.Sync.Encryption); kerr != nil {
+					} else if ks, kerr := isync.LoadKeySet(ctx, cfg.Sync.Encryption); kerr != nil {
 						fmt.Fprintf(out, "  migration skipped: %v\n", kerr)
-					} else if mrep, mmerr := agecrypt.Migrate(ctx, rawStore, ks, agecrypt.MigrateOptions{}); mmerr != nil {
+					} else if mrep, mmerr := isync.Migrate(ctx, rawStore, ks, isync.MigrateOptions{}); mmerr != nil {
 						fmt.Fprintf(out, "  migration error: %v\n", mmerr)
 					} else {
 						fmt.Fprintf(out, "Migrated %d plaintext object(s) to age encryption.\n", mrep.ObjectsMigrated)
@@ -856,7 +854,7 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 	// the agy-sessions container itself is recorded; it is expanded at scan time.
 	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity"))
 	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity-cli"))
-	for _, base := range agytranscript.OrcaContainerDirs(home, goos, getenv) {
+	for _, base := range sessions.OrcaContainerDirs(home, goos, getenv) {
 		addUniqueDir(&agyDirs, base)
 	}
 
@@ -939,34 +937,19 @@ func dirExists(p string) bool {
 	return err == nil && info.IsDir()
 }
 
-func setupAgentKey(slug vendors.Slug) string {
-	switch slug {
-	case vendors.ClaudeCode:
-		return "claude"
-	case vendors.Codex:
-		return "codex"
-	case vendors.Cursor:
-		return "cursor"
-	case vendors.Antigravity:
-		return "antigravity"
-	default:
-		return string(slug)
-	}
-}
-
-func defaultPathAndExample(slug vendors.Slug, detected []string, existing []config.SourceConfig, home string) (defaultPath, example string) {
+func defaultPathAndExample(slug string, detected []string, existing []config.SourceConfig, home string) (defaultPath, example string) {
 	var canonicalDefaults []string
 	switch slug {
-	case vendors.ClaudeCode:
+	case model.AgentClaudeCode:
 		canonicalDefaults = []string{"~/.claude"}
 		example = "~/.claude.personal"
-	case vendors.Codex:
+	case model.AgentCodex:
 		canonicalDefaults = []string{"~/.codex"}
 		example = "~/.codex.personal"
-	case vendors.Cursor:
+	case model.AgentCursor:
 		canonicalDefaults = []string{"~/.cursor"}
 		example = "~/.cursor.personal"
-	case vendors.Antigravity:
+	case model.AgentAntigravity:
 		canonicalDefaults = []string{"~/.gemini/antigravity", "~/.gemini/antigravity-cli"}
 		example = "~/.gemini/antigravity, ~/.gemini/antigravity-cli"
 	}
@@ -980,9 +963,7 @@ func defaultPathAndExample(slug vendors.Slug, detected []string, existing []conf
 		}
 	}
 
-	// Antigravity often has both IDE and CLI directories for the same account;
-	// suggest all unadded detected (or canonical) roots together as a comma list.
-	if slug == vendors.Antigravity {
+	if slug == model.AgentAntigravity {
 		var unadded []string
 		for _, c := range detected {
 			clean := filepath.Clean(expandHomeWith(c, home))

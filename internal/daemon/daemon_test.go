@@ -14,8 +14,7 @@ import (
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
 	"github.com/danhper/isess/internal/store"
-	"github.com/danhper/isess/internal/sync/agecrypt"
-	"github.com/danhper/isess/internal/sync/folder"
+	isync "github.com/danhper/isess/internal/sync"
 )
 
 type lockedBuffer struct {
@@ -180,11 +179,11 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 	})
 
 	// Remote store should still have no synced objects while keys are locked.
-	raw, err := folder.New(syncDir)
+	raw, err := isync.NewFolderStore(syncDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspLocked, err := agecrypt.InspectStore(context.Background(), raw)
+	inspLocked, err := isync.InspectStore(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +200,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var lastInsp agecrypt.StoreInspection
+	var lastInsp isync.StoreInspection
 	var lastInspErr error
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -209,7 +208,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 		}
 	})
 	d.wait(t, 20*time.Second, "sync engine recovery and encrypted push", func() bool {
-		lastInsp, lastInspErr = agecrypt.InspectStore(context.Background(), raw)
+		lastInsp, lastInspErr = isync.InspectStore(context.Background(), raw)
 		if lastInspErr != nil {
 			return false
 		}

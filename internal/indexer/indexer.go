@@ -1,5 +1,5 @@
 // Package indexer discovers local agent sessions, skips unchanged ones via
-// ingest_cursors, maps changed sessions, and upserts them into the SQLite store.
+// ingest_cursors, parses changed sessions, and upserts them into the SQLite store.
 package indexer
 
 import (
@@ -13,10 +13,8 @@ import (
 
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/sessions"
 	"github.com/danhper/isess/internal/store"
-	"github.com/danhper/isess/sessions"
-	cmodel "github.com/danhper/isess/sessions/collector/model"
-	"github.com/danhper/isess/sessions/vendors"
 )
 
 // Options controls a single indexing pass.
@@ -43,16 +41,16 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	start := time.Now()
 	rep := Report{ByAgent: make(map[string]int)}
 
-	var wantAgents map[vendors.Slug]bool
-	var agentSlugs []vendors.Slug
+	var wantAgents map[string]bool
+	var agentSlugs []string
 	agentList := opts.Agents
 	if len(agentList) == 0 {
 		agentList = cfg.Index.Agents
 	}
 	if len(agentList) > 0 {
-		wantAgents = make(map[vendors.Slug]bool, len(agentList))
+		wantAgents = make(map[string]bool, len(agentList))
 		for _, a := range agentList {
-			slug, ok := config.ParseAgentSlug(a)
+			slug, ok := model.ParseAgent(a)
 			if !ok {
 				return rep, fmt.Errorf("unknown agent %q (use claude, codex, cursor, antigravity)", a)
 			}
@@ -94,7 +92,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			_ = st.ClearCursors(ctx, "")
 		} else {
 			for _, slug := range agentSlugs {
-				_ = st.ClearCursors(ctx, string(slug))
+				_ = st.ClearCursors(ctx, slug)
 			}
 		}
 	}
@@ -107,7 +105,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 		}
 
 		discOpts := sessions.DiscoverOptions{
-			Sources:            []vendors.Slug{src.Agent},
+			Agents:             []string{src.Agent},
 			Since:              opts.Since,
 			ClaudeProjectsDirs: src.ClaudeProjectsDirs,
 			CodexHomeDirs:      src.CodexHomeDirs,
@@ -118,17 +116,15 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			NoDefaults:         true,
 		}
 
-		found, scanRep, err := sessions.DiscoverAll(discOpts)
+		found, warnings, err := sessions.DiscoverAll(discOpts)
 		if err != nil {
 			rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %v", src.DisplayLabel(), err))
 			continue
 		}
-		for _, sk := range scanRep.Skipped {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %s", sk.Path, sk.Reason))
-		}
+		rep.Errors = append(rep.Errors, warnings...)
 		rep.Discovered += len(found)
 
-		flatOpts := model.FlattenOptions{
+		finOpts := model.FinalizeOptions{
 			MachineID:       cfg.MachineID,
 			MachineName:     cfg.MachineName,
 			Account:         src.Account,
@@ -141,7 +137,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 				return rep, ctx.Err()
 			}
 
-			collectorKey := string(ds.Source)
+			collectorKey := ds.Agent
 			sourceKey := ds.SessionID
 			if sourceKey == "" {
 				sourceKey = ds.Path
@@ -159,7 +155,6 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			}
 
 			fp := sessionFingerprint(ds, src.Account, src.SyncEnabled)
-
 			if !opts.Full && fp != "" {
 				if prev, ok, cerr := st.GetCursor(ctx, collectorKey, sourceKey); cerr == nil && ok && prev == fp {
 					rep.Skipped++
@@ -167,12 +162,11 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 				}
 			}
 
-			graph, _, merr := sessions.Map(ds)
-			if merr != nil {
-				rep.Errors = append(rep.Errors, fmt.Sprintf("%s %s: %v", src.DisplayLabel(), sourceKey, merr))
+			bundle, perr := sessions.Parse(ds, finOpts)
+			if perr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("%s %s: %v", src.DisplayLabel(), sourceKey, perr))
 				continue
 			}
-			bundle := model.FromGraph(ds, graph, flatOpts)
 			if isExcluded(bundle.Session.WorkspacePath, cfg.Index.ExcludePaths) {
 				rep.Skipped++
 				continue
@@ -205,12 +199,10 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	return rep, nil
 }
 
-func sessionFingerprint(ds cmodel.Session, account string, syncEnabled bool) string {
+func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "meta:%s:%t;", account, syncEnabled)
 	now := time.Now()
-	// Avoid caching a fingerprint for files modified within the last 2 seconds
-	// (classic racy-mtime window).
 	for _, f := range ds.Files {
 		if len(f.Data) > 0 {
 			fmt.Fprintf(h, "data:%s:%d:", f.Name, len(f.Data))
@@ -222,10 +214,7 @@ func sessionFingerprint(ds cmodel.Session, account string, syncEnabled bool) str
 			continue
 		}
 		info, err := os.Stat(f.Path)
-		if err != nil {
-			return ""
-		}
-		if info.ModTime().After(now.Add(-2 * time.Second)) {
+		if err != nil || info.ModTime().After(now.Add(-2*time.Second)) {
 			return ""
 		}
 		fmt.Fprintf(h, "file:%s:%d:%d;", f.Path, info.Size(), info.ModTime().UnixNano())
@@ -239,11 +228,7 @@ func isExcluded(path string, excludes []string) bool {
 	}
 	lp := strings.ToLower(path)
 	for _, ex := range excludes {
-		ex = strings.TrimSpace(ex)
-		if ex == "" {
-			continue
-		}
-		if strings.Contains(lp, strings.ToLower(ex)) {
+		if ex = strings.TrimSpace(ex); ex != "" && strings.Contains(lp, strings.ToLower(ex)) {
 			return true
 		}
 	}
