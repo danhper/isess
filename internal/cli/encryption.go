@@ -200,7 +200,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 					}
 				}
 			}
-			fmt.Fprintln(out, "If the background daemon is running, restart it with `isess service install`.")
+			fmt.Fprintln(out, "If the background daemon is running, restart it with `isess service restart`.")
 			return nil
 		},
 	}
@@ -499,7 +499,7 @@ func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 				fmt.Fprintf(out, "  error: %s\n", e)
 			}
 			if merr == nil && !dryRun {
-				fmt.Fprintln(out, "Sync store now requires age encryption. Ensure other machines have the same key configured and restart their daemons (`isess service install`).")
+				fmt.Fprintln(out, "Sync store now requires age encryption. Ensure other machines have the same key configured and restart their daemons (`isess service restart`).")
 			}
 			return merr
 		},

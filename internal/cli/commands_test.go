@@ -592,6 +592,35 @@ func TestSetupInteractiveWizardMultiAccount(t *testing.T) {
 	}
 }
 
+func TestServiceRestartCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	run := func(args ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	helpOut, err := run("service", "--help")
+	if err != nil {
+		t.Fatalf("service --help: %v", err)
+	}
+	for _, sub := range []string{"install", "uninstall", "restart", "status"} {
+		if !strings.Contains(helpOut, sub) {
+			t.Fatalf("expected %q in service --help output:\n%s", sub, helpOut)
+		}
+	}
+
+	if _, err := run("service", "restart"); err == nil || !strings.Contains(err.Error(), "not installed") || !strings.Contains(err.Error(), "isess service install") {
+		t.Fatalf("expected not-installed error from service restart, got: %v", err)
+	}
+}
+
 func jsonQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
