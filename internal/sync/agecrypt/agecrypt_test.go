@@ -508,3 +508,161 @@ func TestMigratePlaintextToEncryptedAndReencryptRotation(t *testing.T) {
 		t.Fatalf("cold-boot D pull after rotation: rep=%+v err=%v", rep, err)
 	}
 }
+
+func TestMigrateAndReencryptRefuseNonSelfDecryptableRecipients(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	sharedDir := filepath.Join(tmp, "sync-folder")
+	rawRemote, err := folder.New(sharedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Push one plaintext session archive.
+	st, err := store.Open(filepath.Join(tmp, "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t1 := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC).UnixMilli()
+	if _, err := st.UpsertSession(ctx, makeBundle("claude_code:s1", "claude_code", "s1", "mach-a", "Important History", "precious-content", t1), true, false); err != nil {
+		t.Fatal(err)
+	}
+	engPlain, err := isync.NewEngine(st, rawRemote, isync.EngineConfig{MachineID: "mach-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engPlain.Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configure a local key, plus a DIFFERENT recipient key that the local key cannot decrypt.
+	localKeyPath := filepath.Join(tmp, "local.key")
+	if _, err := agecrypt.GenerateIdentityFile(localKeyPath, false); err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ksWrong, err := agecrypt.LoadKeySet(ctx, config.EncryptionConfig{
+		Method:       "age",
+		IdentityFile: localKeyPath,
+		Recipients:   []string{otherID.Recipient().String()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ksWrong.CanSelfDecrypt() {
+		t.Fatalf("expected CanSelfDecrypt() == false when local key is omitted from recipients")
+	}
+
+	// 1. Migrate MUST refuse by default (both real run and dry-run) and leave plaintext untouched.
+	for _, dryRun := range []bool{true, false} {
+		if _, err := agecrypt.Migrate(ctx, rawRemote, ksWrong, agecrypt.MigrateOptions{DryRun: dryRun}); err == nil || !strings.Contains(err.Error(), "not among recipients") {
+			t.Fatalf("Migrate(dryRun=%v) should refuse non-self-decryptable recipients, got: %v", dryRun, err)
+		}
+	}
+	inspAfterRefusedMigrate, err := agecrypt.InspectStore(ctx, rawRemote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inspAfterRefusedMigrate.PlaintextKeys) != 1 || len(inspAfterRefusedMigrate.EncryptedKeys) != 0 {
+		t.Fatalf("refused Migrate modified remote store: %+v", inspAfterRefusedMigrate)
+	}
+	if inspAfterRefusedMigrate.Format.Encryption != "" {
+		t.Fatalf("refused Migrate updated format.json: %+v", inspAfterRefusedMigrate.Format)
+	}
+
+	// 2. Migrate properly with the local key (self-decryptable).
+	ksLocal, err := agecrypt.LoadKeySet(ctx, config.EncryptionConfig{
+		Method:       "age",
+		IdentityFile: localKeyPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agecrypt.Migrate(ctx, rawRemote, ksLocal, agecrypt.MigrateOptions{}); err != nil {
+		t.Fatalf("Migrate with valid self-decryptable key failed: %v", err)
+	}
+	inspEncrypted, err := agecrypt.InspectStore(ctx, rawRemote)
+	if err != nil || len(inspEncrypted.EncryptedKeys) != 1 {
+		t.Fatalf("expected 1 encrypted object after migrate, got insp=%+v err=%v", inspEncrypted, err)
+	}
+	encKey := inspEncrypted.EncryptedKeys[0]
+	origCipher, err := rawRemote.Get(ctx, encKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Reencrypt MUST refuse by default (both real run and dry-run) and leave existing ciphertext untouched.
+	for _, dryRun := range []bool{true, false} {
+		if _, err := agecrypt.Reencrypt(ctx, rawRemote, ksWrong, agecrypt.MigrateOptions{DryRun: dryRun}); err == nil || !strings.Contains(err.Error(), "not among recipients") {
+			t.Fatalf("Reencrypt(dryRun=%v) should refuse non-self-decryptable recipients, got: %v", dryRun, err)
+		}
+	}
+	afterRefusedCipher, err := rawRemote.Get(ctx, encKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origCipher, afterRefusedCipher) {
+		t.Fatalf("refused Reencrypt overwrote encrypted archive")
+	}
+	if _, err := agecrypt.Decrypt(afterRefusedCipher, ksLocal.Identities...); err != nil {
+		t.Fatalf("local key should still decrypt original archive: %v", err)
+	}
+
+	// 4. Explicit AllowUnverifiedRecipients override allows Reencrypt to proceed when intentionally requested.
+	rotRep, err := agecrypt.Reencrypt(ctx, rawRemote, ksWrong, agecrypt.MigrateOptions{
+		AllowUnverifiedRecipients: true,
+	})
+	if err != nil || rotRep.ObjectsReencrypted != 1 {
+		t.Fatalf("Reencrypt with AllowUnverifiedRecipients failed: rep=%+v err=%v", rotRep, err)
+	}
+	newCipher, err := rawRemote.Get(ctx, encKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agecrypt.Decrypt(newCipher, otherID); err != nil {
+		t.Fatalf("other recipient should decrypt after explicit AllowUnverifiedRecipients reencrypt: %v", err)
+	}
+	if _, err := agecrypt.Decrypt(newCipher, ksLocal.Identities...); err == nil {
+		t.Fatalf("local key should no longer decrypt after reencrypting exclusively to otherID")
+	}
+}
+
+func TestCanSelfDecryptWithCommentedSSHRecipient(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "commented-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(tmp, "id_ed25519")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commentedRecipient := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " alice@laptop"
+
+	ks, err := agecrypt.LoadKeySet(ctx, config.EncryptionConfig{
+		Method:       "age",
+		IdentityFile: keyPath,
+		Recipients:   []string{commentedRecipient},
+	})
+	if err != nil {
+		t.Fatalf("LoadKeySet: %v", err)
+	}
+	if !ks.CanSelfDecrypt() {
+		t.Fatalf("expected CanSelfDecrypt() == true for matching SSH recipient with trailing comment")
+	}
+}

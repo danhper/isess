@@ -449,7 +449,7 @@ func isTerminalWriter(w io.Writer) bool {
 }
 
 func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
-	var dryRun, asJSON bool
+	var dryRun, asJSON, allowUnverifiedRecipients bool
 
 	cmd := &cobra.Command{
 		Use:   "migrate",
@@ -481,7 +481,8 @@ func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 			}
 
 			rep, merr := agecrypt.Migrate(cmd.Context(), raw, ks, agecrypt.MigrateOptions{
-				DryRun: dryRun,
+				DryRun:                    dryRun,
+				AllowUnverifiedRecipients: allowUnverifiedRecipients,
 			})
 			out := ensureStdout(cmd)
 			if asJSON {
@@ -504,13 +505,14 @@ func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report what would be migrated without modifying remote files")
+	cmd.Flags().BoolVar(&allowUnverifiedRecipients, "allow-unverified-recipients", false, "allow migrating even if the local key is not among recipients (skips decryption verification; may lock out this machine)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON report")
 	return cmd
 }
 
 func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 	var oldIdentityFiles []string
-	var dryRun, asJSON bool
+	var dryRun, asJSON, allowUnverifiedRecipients bool
 
 	cmd := &cobra.Command{
 		Use:   "reencrypt",
@@ -551,8 +553,9 @@ func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 			}
 
 			rep, rerr := agecrypt.Reencrypt(cmd.Context(), raw, ks, agecrypt.MigrateOptions{
-				DryRun:        dryRun,
-				OldIdentities: oldIDs,
+				DryRun:                    dryRun,
+				OldIdentities:             oldIDs,
+				AllowUnverifiedRecipients: allowUnverifiedRecipients,
 			})
 			out := ensureStdout(cmd)
 			if asJSON {
@@ -573,6 +576,7 @@ func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 	}
 	cmd.Flags().StringArrayVar(&oldIdentityFiles, "old-identity-file", nil, "additional identity file(s) used to decrypt existing ciphertext during key rotation")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report what would be re-encrypted without modifying remote files")
+	cmd.Flags().BoolVar(&allowUnverifiedRecipients, "allow-unverified-recipients", false, "allow re-encrypting even if the local key is not among recipients (skips decryption verification; may lock out this machine)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON report")
 	return cmd
 }
