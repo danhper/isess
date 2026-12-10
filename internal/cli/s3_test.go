@@ -111,6 +111,7 @@ func (m *cliMockS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestS3CLISyncEncryptionAndStatusEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
+	isolateSetupEnv(t, tmp)
 
 	mock := newCLIMockS3("isess-cli-bucket")
 	srv := httptest.NewServer(mock)
@@ -136,12 +137,12 @@ func TestS3CLISyncEncryptionAndStatusEndToEnd(t *testing.T) {
 	}
 
 	// Reject combining --sync-folder and --sync-s3-bucket.
-	if _, err := run(cfg1, db1, "init", "--sync-folder", tmp, "--sync-s3-bucket", "b"); err == nil {
+	if _, err := run(cfg1, db1, "setup", "--yes", "--skip-skill", "--skip-index", "--skip-service", "--sync-folder", tmp, "--sync-s3-bucket", "b"); err == nil {
 		t.Fatalf("expected error combining --sync-folder and --sync-s3-bucket")
 	}
 
 	// 1. Initialize machine 1 with S3 backend.
-	out, err := run(cfg1, db1, "init",
+	out, err := run(cfg1, db1, "setup", "--yes", "--skip-skill", "--skip-index", "--skip-service",
 		"--machine-name", "laptop-1",
 		"--sync-s3-bucket", "isess-cli-bucket",
 		"--sync-s3-prefix", "dev",
@@ -221,18 +222,18 @@ func TestS3CLISyncEncryptionAndStatusEndToEnd(t *testing.T) {
 		t.Fatalf("secret leaked in status --json:\n%s", statusJSON)
 	}
 
-	// 5. Machine 2 initializes with the same S3 bucket + age key, pulls, and searches!
-	if _, err := run(cfg2, db2, "init",
+	// 5. Machine 2 sets up with the same S3 bucket + age key, pulls, and searches!
+	// (A separate data dir gives it its own machine_id, like a real second computer.)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "m2-data"))
+	if _, err := run(cfg2, db2, "setup", "--yes", "--skip-skill", "--skip-index", "--skip-service",
 		"--machine-name", "desktop-2",
 		"--sync-s3-bucket", "isess-cli-bucket",
 		"--sync-s3-prefix", "dev",
 		"--sync-s3-region", "auto",
 		"--sync-s3-endpoint", srv.URL,
+		"--identity-file", keyPath,
 	); err != nil {
-		t.Fatalf("init m2: %v", err)
-	}
-	if _, err := run(cfg2, db2, "encryption", "init", "--identity-file", keyPath); err != nil {
-		t.Fatalf("encryption init m2: %v", err)
+		t.Fatalf("setup m2: %v", err)
 	}
 	if out, err := run(cfg2, db2, "sync", "--pull-only"); err != nil || !strings.Contains(out, "Pulled 1 updated") {
 		t.Fatalf("m2 pull: err=%v out=%s", err, out)
@@ -285,8 +286,8 @@ func TestSetupWizardS3Backend(t *testing.T) {
 		goos:         "linux",
 		skipTTYCheck: true,
 	}
-	if err := runSetupWizard(context.Background(), cmd, &appFlags{configPath: cfgPath, dbPath: dbPath}, deps); err != nil {
-		t.Fatalf("runSetupWizard(s3): %v\nOutput:\n%s", err, out.String())
+	if err := runSetup(context.Background(), cmd, &appFlags{configPath: cfgPath, dbPath: dbPath}, &setupOptions{}, deps); err != nil {
+		t.Fatalf("runSetup(s3): %v\nOutput:\n%s", err, out.String())
 	}
 
 	cfg, err := config.Load(cfgPath)

@@ -184,7 +184,7 @@ func (s *FolderStore) Delete(ctx context.Context, key string) error {
 func OpenRaw(ctx context.Context, cfg config.SyncConfig) (SyncStore, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Backend)) {
 	case "":
-		return nil, fmt.Errorf("sync is not configured; run `isess init --sync-folder <dir>` or `isess init --sync-s3-bucket <bucket>`, or set [sync] in %s", config.DefaultConfigPath())
+		return nil, fmt.Errorf("sync is not configured; run `isess setup --sync-folder <dir>` or `isess setup --sync-s3-bucket <bucket>`, or set [sync] in %s", config.DefaultConfigPath())
 	case "folder":
 		return NewFolderStore(cfg.FolderPath)
 	case "s3":

@@ -25,14 +25,42 @@ import (
 
 const setupGuideText = `# isess Setup & Configuration Guide
 
-Run ` + "`isess setup`" + ` in an interactive terminal for a guided walkthrough, or follow
-the steps below for manual / agent-driven setup.
+One command sets everything up: ` + "`isess setup`" + `. It writes the config, picks
+the agent sources to index, optionally configures cross-machine sync and age
+encryption, installs the isess Agent Skill, runs the first index (and sync), and
+installs the background auto-indexer service (launchd / systemd).
 
 isess indexes coding-agent sessions from Claude Code, Codex, Cursor (IDE + CLI),
 and Antigravity into a local SQLite + FTS5 database and optionally syncs them
 across machines via a shared folder (iCloud Drive, Syncthing, Dropbox, etc.) or
 any S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, Backblaze B2,
 DigitalOcean Spaces, Wasabi, Tigris, Garage, Ceph, etc.).
+
+## Quick Start
+
+  isess setup                       # interactive walkthrough (terminal)
+  isess setup --yes                 # non-interactive: accept every default
+  isess setup --yes --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
+  isess setup --yes --sync-s3-bucket my-bucket --sync-s3-region us-east-1
+  isess setup --yes --sync-s3-bucket my-bucket --sync-s3-prefix isess \
+      --sync-s3-endpoint "https://<account>.r2.cloudflarestorage.com" --sync-s3-region auto --sync-s3-profile r2
+
+Every flag answers the matching question (it is not asked); --yes accepts the
+default answer for every remaining question. Without a terminal (e.g. when run
+by a coding agent), --yes is required. Re-running setup is safe: the existing
+config provides the defaults, and existing [[index.sources]] are kept unless
+--source / --local-source is given.
+
+Defaults accepted by --yes:
+- machine name: existing value, else hostname
+- sync: existing value, else disabled
+- encryption: existing value, else off (forced on when the sync store already
+  requires age; pass --encrypt to generate ~/.config/isess/age.key)
+- sources: existing [[index.sources]], else every detected agent directory
+  (sibling accounts such as ~/.claude.personal get an account name derived
+  from the directory suffix)
+- install the skill for detected agents, index now, sync now, install service
+  (skip with --skip-skill, --skip-index, --skip-service)
 
 ## File Locations
 
@@ -41,37 +69,6 @@ DigitalOcean Spaces, Wasabi, Tigris, Garage, Ceph, etc.).
 - Local DB:    ~/.local/share/isess/index.db
   (override with $ISESS_DATA_DIR, $XDG_DATA_HOME, or --db <path>)
   Keep index.db strictly local; never put it inside a cloud-synced folder.
-
-## Standard Setup Steps
-
-1. Initialize config (omit sync flags for local-only use):
-     isess init --sync-folder "<path-to-synced-folder>"
-   Or configure S3 / S3-compatible sync:
-     isess init --sync-s3-bucket "<bucket>" --sync-s3-region "us-east-1"
-     isess init --sync-s3-bucket "<bucket>" --sync-s3-endpoint "https://<account>.r2.cloudflarestorage.com" --sync-s3-region "auto" --sync-s3-profile "r2"
-
-2. (Optional) Configure multiple accounts/subscriptions in config.toml
-   (see "Multiple Accounts / Subscriptions" below).
-
-3. (Optional, recommended with cloud sync) Enable client-side age encryption
-   (see "Sync Encryption (age)" below). If joining an existing sync folder,
-   check ` + "`isess encryption status`" + ` first — if the remote store requires age,
-   import the existing key rather than generating a new one.
-
-4. Verify detected local agent directories:
-     isess status
-
-5. Install the isess Agent Skill (SKILL.md) into configured agents/accounts:
-     isess skill install --all
-   (or target specific agents/accounts, e.g. ` + "`isess skill install --agent claude,codex`" + `
-   or ` + "`isess skill install --agent claude/personal`" + `)
-
-6. Run initial index and sync:
-     isess index
-     isess sync    # only if [sync] is configured
-
-7. Install and start the background auto-indexer/sync service (launchd / systemd):
-     isess service install
 
 ## Multiple Accounts / Subscriptions
 
@@ -222,29 +219,30 @@ Notes:
 ## Notes for Coding Agents Setting Up isess
 
 When configuring isess on behalf of a user:
-1. Inspect existing config (~/.config/isess/config.toml) and run
-   ` + "`isess status`" + ` (and ` + "`isess encryption status`" + ` if sync is configured) before editing anything.
-2. Before writing ` + "`[[index.sources]]`" + `, note EVERY path listed under
-   "Detected local agent sources" in ` + "`isess status`" + ` — especially Cursor IDE's
-   ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` Antigravity directory — because adding
-   ` + "`[[index.sources]]`" + ` disables default auto-discovery. List ` + "`agy-sessions`" + ` itself,
-   not its per-session subdirectories, so sessions Orca creates later are found. Also check for sibling
-   account directories (~/.claude*, ~/.codex*, ~/.cursor*, ~/.gemini/antigravity*)
-   and env vars ($CLAUDE_CONFIG_DIR, $CODEX_HOME). Confirm with the user which
-   directories are active accounts (skip backups like ~/.claude.bak) and whether
-   any account should use ` + "`sync = false`" + `.
-3. If [sync] is configured, check ` + "`isess encryption status`" + ` and ask the user
-   whether to enable or import age encryption (` + "`--keychain`" + ` vs 0600 key file, and
-   whether to back up the key to their password manager). On a second machine
-   joining an already-encrypted sync folder, import the existing key via
-   ` + "`--import-stdin`" + ` instead of generating a new one.
-4. After updating config.toml, always run:
-     isess status              # confirm every source path is detected
-     isess skill install --all # non-interactive (bare ` + "`skill install`" + ` prompts)
-     isess index               # use ` + "`--agent <agent> --full`" + ` to backfill newly added account names
-     isess service restart     # restart daemon (or ` + "`isess service install`" + ` if not installed yet)
-     isess encryption migrate  # if migrating existing plaintext sync files; confirm plaintext=0
-     isess sync                # if [sync] is configured
+1. Inspect the current state first: ` + "`isess status`" + ` lists the config path,
+   sync target, and every detected agent directory (and ` + "`isess encryption status`" + `
+   if sync is configured).
+2. Confirm with the user: which detected directories are real accounts (skip
+   backups like ~/.claude.bak) and their names, the sync destination (if any),
+   whether any account must stay local-only, and whether to encrypt.
+3. Run setup non-interactively, answering with flags, e.g.:
+     isess setup --yes \
+       --source claude/personal=~/.claude.personal \
+       --local-source claude/work=~/.claude \
+       --source codex=~/.codex \
+       --sync-folder "<path-to-synced-folder>" --encrypt
+   ` + "`--source`" + ` / ` + "`--local-source`" + ` replace ALL existing [[index.sources]]
+   (sources not listed are no longer indexed). Format: agent[/name]=path[,path...].
+   Remember Cursor IDE's ` + "`state.vscdb`" + ` and Orca's ` + "`agy-sessions`" + ` directory
+   (list ` + "`agy-sessions`" + ` itself, not its per-session subdirectories).
+4. On a second machine joining an already-encrypted sync store, import the
+   existing key BEFORE setup so the initial sync can decrypt:
+     isess encryption export | ssh new-host 'isess encryption init --import-stdin'
+   then run setup with the same sync flags (encryption is detected and enabled).
+5. Verify with ` + "`isess status`" + ` (and ` + "`isess encryption status`" + `, confirming
+   plaintext=0 if encryption was enabled on an existing store; run
+   ` + "`isess encryption migrate`" + ` otherwise). After hand-editing config.toml, run
+   ` + "`isess setup --yes`" + ` again (or ` + "`isess index`" + ` + ` + "`isess service restart`" + `).
 `
 
 type setupDeps struct {
@@ -267,23 +265,194 @@ func defaultSetupDeps() setupDeps {
 	}
 }
 
-func newSetupCmd(flags *appFlags) *cobra.Command {
-	return &cobra.Command{
-		Use:   "setup",
-		Short: "Interactive setup wizard (use --help for the full setup & config.toml guide)",
-		Long:  setupGuideText,
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSetupWizard(cmd.Context(), cmd, flags, defaultSetupDeps())
-		},
-	}
+// setupOptions holds `isess setup` flags. Each flag answers one wizard
+// question (which is then not asked); yes accepts the default answer for every
+// remaining question.
+type setupOptions struct {
+	yes          bool
+	machineName  string
+	syncFolder   string
+	noSync       bool
+	s3Bucket     string
+	s3Prefix     string
+	s3Region     string
+	s3Endpoint   string
+	s3Profile    string
+	s3PathStyle  bool
+	encrypt      bool
+	identityFile string
+	sources      []string
+	localSources []string
+	skipSkill    bool
+	skipIndex    bool
+	skipService  bool
+
+	// set from cmd.Flags().Changed
+	s3PrefixSet, s3RegionSet, s3EndpointSet, s3ProfileSet, s3PathStyleSet bool
 }
 
-func runSetupWizard(ctx context.Context, cmd *cobra.Command, flags *appFlags, deps setupDeps) error {
-	if !deps.skipTTYCheck && !isInteractiveInput(cmd) {
-		return fmt.Errorf("isess setup requires an interactive terminal (run `isess setup --help` or `isess help setup` for the full setup guide)")
+func (o *setupOptions) s3Given() bool {
+	return o.s3Bucket != "" || o.s3PrefixSet || o.s3RegionSet || o.s3EndpointSet || o.s3ProfileSet || o.s3PathStyleSet
+}
+
+func (o *setupOptions) syncGiven() bool {
+	return o.syncFolder != "" || o.noSync || o.s3Given()
+}
+
+func (o *setupOptions) sourcesGiven() bool {
+	return len(o.sources) > 0 || len(o.localSources) > 0
+}
+
+func (o *setupOptions) validate() error {
+	n := 0
+	for _, b := range []bool{o.syncFolder != "", o.noSync, o.s3Given()} {
+		if b {
+			n++
+		}
 	}
-	err := runSetupWizardInner(ctx, cmd, flags, deps)
+	if n > 1 {
+		return fmt.Errorf("--sync-folder, --sync-s3-* and --no-sync are mutually exclusive")
+	}
+	if o.noSync && (o.encrypt || o.identityFile != "") {
+		return fmt.Errorf("--encrypt / --identity-file require a sync destination")
+	}
+	return nil
+}
+
+// applySync writes the sync flags into cfg. It reports an error when S3 flags
+// are given without a bucket and none is configured yet.
+func (o *setupOptions) applySync(cfg *config.Config) error {
+	switch {
+	case o.noSync:
+		cfg.Sync.Backend = ""
+		cfg.Sync.FolderPath = ""
+		cfg.Sync.S3 = config.S3Config{}
+		cfg.Sync.Encryption = config.EncryptionConfig{}
+	case o.syncFolder != "":
+		cfg.Sync.Backend = "folder"
+		cfg.Sync.FolderPath = o.syncFolder
+		cfg.Sync.S3 = config.S3Config{}
+	case o.s3Given():
+		if o.s3Bucket == "" && (cfg.Sync.Backend != "s3" || cfg.Sync.S3.Bucket == "") {
+			return fmt.Errorf("--sync-s3-bucket is required when configuring S3 sync")
+		}
+		if cfg.Sync.Backend != "s3" {
+			cfg.Sync.S3 = config.S3Config{}
+		}
+		cfg.Sync.Backend = "s3"
+		cfg.Sync.FolderPath = ""
+		if o.s3Bucket != "" {
+			cfg.Sync.S3.Bucket = o.s3Bucket
+		}
+		if o.s3PrefixSet {
+			cfg.Sync.S3.Prefix = strings.Trim(strings.TrimSpace(o.s3Prefix), "/")
+		}
+		if o.s3RegionSet {
+			cfg.Sync.S3.Region = strings.TrimSpace(o.s3Region)
+		}
+		if o.s3EndpointSet {
+			cfg.Sync.S3.Endpoint = strings.TrimRight(strings.TrimSpace(o.s3Endpoint), "/")
+		}
+		if o.s3ProfileSet {
+			cfg.Sync.S3.Profile = strings.TrimSpace(o.s3Profile)
+		}
+		if o.s3PathStyleSet {
+			v := o.s3PathStyle
+			cfg.Sync.S3.ForcePathStyle = &v
+		}
+	}
+	return nil
+}
+
+// parseSourceFlags parses --source / --local-source values of the form
+// agent[/name]=path[,path...].
+func parseSourceFlags(sources, localSources []string) ([]config.SourceConfig, error) {
+	var out []config.SourceConfig
+	parse := func(raw string, local bool) error {
+		spec, paths, ok := strings.Cut(raw, "=")
+		if !ok {
+			return fmt.Errorf("invalid source %q (expected agent[/name]=path[,path...])", raw)
+		}
+		agentRaw, name, _ := strings.Cut(strings.TrimSpace(spec), "/")
+		slug, ok := config.ParseAgentSlug(agentRaw)
+		if !ok {
+			return fmt.Errorf("invalid source %q: unknown agent %q (use claude, codex, cursor, or antigravity)", raw, agentRaw)
+		}
+		parsed := splitCommaPaths(paths)
+		if len(parsed) == 0 {
+			return fmt.Errorf("invalid source %q: no path given", raw)
+		}
+		sc := config.SourceConfig{Agent: model.ConfigAgentKey(slug), Name: strings.TrimSpace(name), Paths: parsed}
+		if local {
+			f := false
+			sc.Sync = &f
+		}
+		out = append(out, sc)
+		return nil
+	}
+	for _, raw := range sources {
+		if err := parse(raw, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, raw := range localSources {
+		if err := parse(raw, true); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func newSetupCmd(flags *appFlags) *cobra.Command {
+	opts := &setupOptions{}
+	cmd := &cobra.Command{
+		Use:   "setup",
+		Short: "Set up isess: config, sources, sync, skill, index, and background service",
+		Long:  setupGuideText,
+		Example: "  isess setup\n" +
+			"  isess setup --yes\n" +
+			"  isess setup --yes --sync-folder ~/Dropbox/isess --encrypt\n" +
+			"  isess setup --yes --source claude/personal=~/.claude.personal --local-source claude/work=~/.claude",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := cmd.Flags()
+			opts.s3PrefixSet = f.Changed("sync-s3-prefix")
+			opts.s3RegionSet = f.Changed("sync-s3-region")
+			opts.s3EndpointSet = f.Changed("sync-s3-endpoint")
+			opts.s3ProfileSet = f.Changed("sync-s3-profile")
+			opts.s3PathStyleSet = f.Changed("sync-s3-path-style")
+			return runSetup(cmd.Context(), cmd, flags, opts, defaultSetupDeps())
+		},
+	}
+	f := cmd.Flags()
+	f.BoolVarP(&opts.yes, "yes", "y", false, "accept the default answer for every question not answered by a flag (required without a terminal)")
+	f.StringVar(&opts.machineName, "machine-name", "", "friendly machine name (default: existing value or hostname)")
+	f.StringVar(&opts.syncFolder, "sync-folder", "", "sync through a shared folder (iCloud Drive, Syncthing, Dropbox, ...)")
+	f.BoolVar(&opts.noSync, "no-sync", false, "disable cross-machine sync")
+	f.StringVar(&opts.s3Bucket, "sync-s3-bucket", "", "sync through an S3 or S3-compatible bucket")
+	f.StringVar(&opts.s3Prefix, "sync-s3-prefix", "", "optional key prefix inside the S3 bucket (e.g. isess)")
+	f.StringVar(&opts.s3Region, "sync-s3-region", "", "S3 region (e.g. us-east-1, eu-west-1, auto)")
+	f.StringVar(&opts.s3Endpoint, "sync-s3-endpoint", "", "custom S3-compatible endpoint URL (R2, MinIO, Backblaze B2, ...)")
+	f.StringVar(&opts.s3Profile, "sync-s3-profile", "", "AWS shared credentials/config profile name for S3 sync")
+	f.BoolVar(&opts.s3PathStyle, "sync-s3-path-style", false, "force path-style S3 URLs (defaults to true with --sync-s3-endpoint)")
+	f.BoolVar(&opts.encrypt, "encrypt", false, "encrypt synced sessions with age (generates ~/.config/isess/age.key if missing)")
+	f.StringVar(&opts.identityFile, "identity-file", "", "age/SSH private key for sync encryption (implies --encrypt), or \"keychain\"")
+	f.StringArrayVar(&opts.sources, "source", nil, "agent source to index, agent[/name]=path[,path...] (repeatable; replaces [[index.sources]])")
+	f.StringArrayVar(&opts.localSources, "local-source", nil, "like --source, but never pushed to the sync store (sync = false)")
+	f.BoolVar(&opts.skipSkill, "skip-skill", false, "do not install the isess agent skill")
+	f.BoolVar(&opts.skipIndex, "skip-index", false, "do not run the initial index and sync")
+	f.BoolVar(&opts.skipService, "skip-service", false, "do not install/restart the background service")
+	return cmd
+}
+
+func runSetup(ctx context.Context, cmd *cobra.Command, flags *appFlags, opts *setupOptions, deps setupDeps) error {
+	if err := opts.validate(); err != nil {
+		return err
+	}
+	if !opts.yes && !deps.skipTTYCheck && !isInteractiveInput(cmd) {
+		return fmt.Errorf("no interactive terminal: re-run as `isess setup --yes` to accept defaults, answering questions with flags (see `isess setup --help`)")
+	}
+	err := runSetupWizardInner(ctx, cmd, flags, opts, deps)
 	if errors.Is(err, io.EOF) {
 		fmt.Fprintln(ensureStdout(cmd), "\nSetup canceled.")
 		return nil
@@ -291,14 +460,24 @@ func runSetupWizard(ctx context.Context, cmd *cobra.Command, flags *appFlags, de
 	return err
 }
 
-func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlags, deps setupDeps) error {
-
+func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlags, opts *setupOptions, deps setupDeps) error {
 	out := ensureStdout(cmd)
-	prompter, err := newLinePrompter(cmd.InOrStdin(), out, !deps.skipTTYCheck && isInteractiveInput(cmd))
+	var prompter *linePrompter
+	if opts.yes {
+		prompter = &linePrompter{out: out, autoAccept: true}
+	} else {
+		var err error
+		prompter, err = newLinePrompter(cmd.InOrStdin(), out, !deps.skipTTYCheck && isInteractiveInput(cmd))
+		if err != nil {
+			return err
+		}
+	}
+	defer prompter.Close()
+
+	flagSources, err := parseSourceFlags(opts.sources, opts.localSources)
 	if err != nil {
 		return err
 	}
-	defer prompter.Close()
 
 	syncPathCompleter := &pathCompleter{home: deps.homeDir}
 	sourcePathCompleter := &pathCompleter{
@@ -319,7 +498,11 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 	_, configExisted := os.Stat(cfgPath)
 
-	fmt.Fprintln(out, "isess Interactive Setup")
+	if opts.yes {
+		fmt.Fprintln(out, "isess Setup (accepting defaults)")
+	} else {
+		fmt.Fprintln(out, "isess Setup")
+	}
 	fmt.Fprintln(out, strings.Repeat("─", 40))
 	if configExisted == nil {
 		fmt.Fprintf(out, "Updating existing config: %s\n\n", cfgPath)
@@ -328,133 +511,144 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 
 	// Step 1: Machine name
-	machineName, err := prompter.PromptLine("Machine name", cfg.MachineName, nil)
-	if err != nil {
-		return err
+	machineName := strings.TrimSpace(opts.machineName)
+	if machineName == "" {
+		machineName, err = prompter.PromptLine("Machine name", cfg.MachineName, nil)
+		if err != nil {
+			return err
+		}
 	}
 	if machineName != "" {
 		cfg.MachineName = machineName
 	}
 
 	// Step 2: Cross-machine sync destination (folder or S3-compatible bucket)
-	currentSync := ""
-	switch cfg.Sync.Backend {
-	case "folder":
-		if cfg.Sync.FolderPath != "" {
-			currentSync = shortenHome(cfg.Sync.FolderPath, deps.homeDir)
-		}
-	case "s3":
-		if cfg.Sync.S3.Bucket != "" {
-			currentSync = "s3://" + cfg.Sync.S3.Bucket
-			if p := strings.Trim(cfg.Sync.S3.Prefix, "/"); p != "" {
-				currentSync += "/" + p
-			}
-		}
-	}
-	syncPrompt := "Sync destination (folder path, s3://bucket[/prefix], Tab completes, Enter to skip, \"none\" to disable)"
-	syncVal, err := prompter.PromptLine(syncPrompt, currentSync, syncPathCompleter)
-	if err != nil {
+	if err := opts.applySync(&cfg); err != nil {
 		return err
 	}
-	trimmedSync := strings.TrimSpace(syncVal)
-	lowerSync := strings.ToLower(trimmedSync)
-	switch {
-	case lowerSync == "", lowerSync == "skip":
-		// Keep existing value (or disabled if none).
-	case lowerSync == "none", lowerSync == "-", lowerSync == "disable", lowerSync == "off":
-		cfg.Sync.Backend = ""
-		cfg.Sync.FolderPath = ""
-		cfg.Sync.S3 = config.S3Config{}
-	case lowerSync == "s3", strings.HasPrefix(lowerSync, "s3://"):
-		bucket, prefix := parseS3URI(trimmedSync)
-		if bucket == "" {
-			bucket = cfg.Sync.S3.Bucket
-		}
-		if bucket == "" {
-			bucket, err = prompter.PromptLine("  S3 bucket name", "", nil)
-			if err != nil {
-				return err
+	if !opts.syncGiven() {
+		currentSync := ""
+		switch cfg.Sync.Backend {
+		case "folder":
+			if cfg.Sync.FolderPath != "" {
+				currentSync = shortenHome(cfg.Sync.FolderPath, deps.homeDir)
 			}
-			bucket = strings.TrimSpace(bucket)
-		}
-		if bucket == "" {
-			return fmt.Errorf("S3 bucket name cannot be empty")
-		}
-		if !strings.HasPrefix(lowerSync, "s3://") {
-			prefix, err = prompter.PromptLine("  S3 key prefix (optional, e.g. isess)", cfg.Sync.S3.Prefix, nil)
-			if err != nil {
-				return err
+		case "s3":
+			if cfg.Sync.S3.Bucket != "" {
+				currentSync = "s3://" + cfg.Sync.S3.Bucket
+				if p := strings.Trim(cfg.Sync.S3.Prefix, "/"); p != "" {
+					currentSync += "/" + p
+				}
 			}
 		}
-		endpoint, err := prompter.PromptLine("  S3 endpoint URL (blank for AWS S3, e.g. https://<acct>.r2.cloudflarestorage.com)", cfg.Sync.S3.Endpoint, nil)
+		syncPrompt := "Sync destination (folder path, s3://bucket[/prefix], Tab completes, Enter to skip, \"none\" to disable)"
+		syncVal, err := prompter.PromptLine(syncPrompt, currentSync, syncPathCompleter)
 		if err != nil {
 			return err
 		}
-		defaultRegion := cfg.Sync.S3.Region
-		if defaultRegion == "" {
-			epLower := strings.ToLower(endpoint)
-			if strings.Contains(epLower, "r2.cloudflarestorage.com") || strings.Contains(epLower, "tigris") {
-				defaultRegion = "auto"
-			} else {
-				defaultRegion = "us-east-1"
+		trimmedSync := strings.TrimSpace(syncVal)
+		lowerSync := strings.ToLower(trimmedSync)
+		switch {
+		case lowerSync == "", lowerSync == "skip":
+			// Keep existing value (or disabled if none).
+		case lowerSync == "none", lowerSync == "-", lowerSync == "disable", lowerSync == "off":
+			cfg.Sync.Backend = ""
+			cfg.Sync.FolderPath = ""
+			cfg.Sync.S3 = config.S3Config{}
+		case lowerSync == "s3", strings.HasPrefix(lowerSync, "s3://"):
+			bucket, prefix := parseS3URI(trimmedSync)
+			if bucket == "" {
+				bucket = cfg.Sync.S3.Bucket
 			}
-		}
-		region, err := prompter.PromptLine("  S3 region", defaultRegion, nil)
-		if err != nil {
-			return err
-		}
-		profile, err := prompter.PromptLine("  AWS credentials profile (optional, blank for env/default/static keys)", cfg.Sync.S3.Profile, nil)
-		if err != nil {
-			return err
-		}
-		accessKeyID := ""
-		secretAccessKey := ""
-		secretCmd := cfg.Sync.S3.SecretAccessKeyCommand
-		if strings.TrimSpace(profile) == "" {
-			accessKeyID, err = prompter.PromptLine("  S3 access key ID (optional, blank to use env vars or ~/.aws/credentials)", cfg.Sync.S3.AccessKeyID, nil)
-			if err != nil {
-				return err
-			}
-			accessKeyID = strings.TrimSpace(accessKeyID)
-			if accessKeyID != "" {
-				secretPrompt := "  S3 secret access key (blank to keep existing or configure secret_access_key_command later)"
-				secretVal, err := prompter.PromptLine(secretPrompt, "", nil)
+			if bucket == "" {
+				bucket, err = prompter.PromptLine("  S3 bucket name", "", nil)
 				if err != nil {
 					return err
 				}
-				if strings.TrimSpace(secretVal) != "" {
-					secretAccessKey = strings.TrimSpace(secretVal)
-					secretCmd = nil
+				bucket = strings.TrimSpace(bucket)
+			}
+			if bucket == "" {
+				return fmt.Errorf("S3 bucket name cannot be empty")
+			}
+			if !strings.HasPrefix(lowerSync, "s3://") {
+				prefix, err = prompter.PromptLine("  S3 key prefix (optional, e.g. isess)", cfg.Sync.S3.Prefix, nil)
+				if err != nil {
+					return err
+				}
+			}
+			endpoint, err := prompter.PromptLine("  S3 endpoint URL (blank for AWS S3, e.g. https://<acct>.r2.cloudflarestorage.com)", cfg.Sync.S3.Endpoint, nil)
+			if err != nil {
+				return err
+			}
+			defaultRegion := cfg.Sync.S3.Region
+			if defaultRegion == "" {
+				epLower := strings.ToLower(endpoint)
+				if strings.Contains(epLower, "r2.cloudflarestorage.com") || strings.Contains(epLower, "tigris") {
+					defaultRegion = "auto"
 				} else {
-					secretAccessKey = cfg.Sync.S3.SecretAccessKey
+					defaultRegion = "us-east-1"
+				}
+			}
+			region, err := prompter.PromptLine("  S3 region", defaultRegion, nil)
+			if err != nil {
+				return err
+			}
+			profile, err := prompter.PromptLine("  AWS credentials profile (optional, blank for env/default/static keys)", cfg.Sync.S3.Profile, nil)
+			if err != nil {
+				return err
+			}
+			accessKeyID := ""
+			secretAccessKey := ""
+			secretCmd := cfg.Sync.S3.SecretAccessKeyCommand
+			if strings.TrimSpace(profile) == "" {
+				accessKeyID, err = prompter.PromptLine("  S3 access key ID (optional, blank to use env vars or ~/.aws/credentials)", cfg.Sync.S3.AccessKeyID, nil)
+				if err != nil {
+					return err
+				}
+				accessKeyID = strings.TrimSpace(accessKeyID)
+				if accessKeyID != "" {
+					secretPrompt := "  S3 secret access key (blank to keep existing or configure secret_access_key_command later)"
+					secretVal, err := prompter.PromptLine(secretPrompt, "", nil)
+					if err != nil {
+						return err
+					}
+					if strings.TrimSpace(secretVal) != "" {
+						secretAccessKey = strings.TrimSpace(secretVal)
+						secretCmd = nil
+					} else {
+						secretAccessKey = cfg.Sync.S3.SecretAccessKey
+					}
+				} else {
+					secretCmd = nil
 				}
 			} else {
 				secretCmd = nil
 			}
-		} else {
-			secretCmd = nil
-		}
 
-		cfg.Sync.Backend = "s3"
-		cfg.Sync.FolderPath = ""
-		cfg.Sync.S3 = config.S3Config{
-			Bucket:                 bucket,
-			Prefix:                 strings.Trim(strings.TrimSpace(prefix), "/"),
-			Region:                 strings.TrimSpace(region),
-			Endpoint:               strings.TrimRight(strings.TrimSpace(endpoint), "/"),
-			ForcePathStyle:         cfg.Sync.S3.ForcePathStyle,
-			Profile:                strings.TrimSpace(profile),
-			AccessKeyID:            accessKeyID,
-			SecretAccessKey:        secretAccessKey,
-			SecretAccessKeyCommand: secretCmd,
-			SessionToken:           cfg.Sync.S3.SessionToken,
+			cfg.Sync.Backend = "s3"
+			cfg.Sync.FolderPath = ""
+			cfg.Sync.S3 = config.S3Config{
+				Bucket:                 bucket,
+				Prefix:                 strings.Trim(strings.TrimSpace(prefix), "/"),
+				Region:                 strings.TrimSpace(region),
+				Endpoint:               strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+				ForcePathStyle:         cfg.Sync.S3.ForcePathStyle,
+				Profile:                strings.TrimSpace(profile),
+				AccessKeyID:            accessKeyID,
+				SecretAccessKey:        secretAccessKey,
+				SecretAccessKeyCommand: secretCmd,
+				SessionToken:           cfg.Sync.S3.SessionToken,
+			}
+		default:
+			cfg.Sync.Backend = "folder"
+			cfg.Sync.FolderPath = trimmedSync
+			cfg.Sync.S3 = config.S3Config{}
 		}
-	default:
-		cfg.Sync.Backend = "folder"
-		cfg.Sync.FolderPath = trimmedSync
-		cfg.Sync.S3 = config.S3Config{}
 	}
 	syncConfigured := cfg.Sync.IsConfigured()
+	if !syncConfigured && (opts.encrypt || opts.identityFile != "") {
+		return fmt.Errorf("--encrypt / --identity-file require a sync destination (--sync-folder or --sync-s3-bucket)")
+	}
 
 	// Step 2b: Optional age encryption for synced objects
 	var remotePlaintextCount int
@@ -474,12 +668,15 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 		probeCancel()
 
 		enableEnc := cfg.Sync.Encryption.Enabled()
+		encGiven := opts.encrypt || opts.identityFile != ""
 		if remoteRequiresAge {
 			if cfg.Sync.Backend == "folder" {
 				fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
 			} else {
 				fmt.Fprintln(out, "\nRemote sync store requires age encryption.")
 			}
+			enableEnc = true
+		} else if encGiven {
 			enableEnc = true
 		} else {
 			var err error
@@ -502,9 +699,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			if remoteRequiresAge {
 				keyPrompt = "  Existing age/SSH private key file path (or \"keychain\")"
 			}
-			keyVal, err := prompter.PromptLine(keyPrompt, shortenHome(defaultKey, deps.homeDir), keyCompleter)
-			if err != nil {
-				return err
+			keyVal := opts.identityFile
+			if keyVal == "" {
+				keyVal, err = prompter.PromptLine(keyPrompt, shortenHome(defaultKey, deps.homeDir), keyCompleter)
+				if err != nil {
+					return err
+				}
 			}
 			cfg.Sync.Encryption.Method = "age"
 			if strings.EqualFold(strings.TrimSpace(keyVal), "keychain") {
@@ -537,6 +737,8 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 						fmt.Fprintf(out, "  Generated new age key: %s (0600)\n", shortenHome(expandedKey, deps.homeDir))
 						fmt.Fprintf(out, "  Public key:            %s\n", id.Recipient().String())
 						fmt.Fprintln(out, "  Copy this key file securely to your other computers (never place it in the sync folder).")
+					} else if prompter.autoAccept {
+						return fmt.Errorf("the sync store is age-encrypted but key %s does not exist: import the existing key first (e.g. `isess encryption export | ssh <this-host> 'isess encryption init --import-stdin'`), or pass --identity-file", shortenHome(expandedKey, deps.homeDir))
 					} else {
 						fmt.Fprintf(out, "  Note: %s does not exist yet — copy your existing age key there before running `isess sync`.\n", shortenHome(expandedKey, deps.homeDir))
 					}
@@ -553,24 +755,14 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	fmt.Fprintln(out)
 	configureSources := true
-	if len(cfg.Index.Sources) > 0 {
+	if len(flagSources) > 0 {
+		cfg.Index.Sources = flagSources
+		configureSources = false
+		fmt.Fprintln(out, "Agent sources (from flags):")
+		printSourceList(out, cfg.Index.Sources, deps.homeDir)
+	} else if len(cfg.Index.Sources) > 0 {
 		fmt.Fprintln(out, "Currently configured [[index.sources]]:")
-		for _, s := range cfg.Index.Sources {
-			syncLabel := ""
-			if !s.SyncEnabled() {
-				syncLabel = " [local-only]"
-			}
-			label := s.Agent
-			if s.Name != "" {
-				label += "/" + s.Name
-			}
-			allPaths := s.AllPaths()
-			shortPaths := make([]string, len(allPaths))
-			for i, p := range allPaths {
-				shortPaths[i] = shortenHome(p, deps.homeDir)
-			}
-			fmt.Fprintf(out, "  - %-18s %s%s\n", label, strings.Join(shortPaths, ", "), syncLabel)
-		}
+		printSourceList(out, cfg.Index.Sources, deps.homeDir)
 		var err error
 		configureSources, err = prompter.PromptYesNo("Reconfigure agent sources?", false)
 		if err != nil {
@@ -658,7 +850,7 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 		// Allow adding additional agent directories manually.
 		defaultAgent := "claude"
-		for {
+		for !prompter.autoAccept {
 			addPrompt := "Add another agent source directory?"
 			if len(newSources) == 0 {
 				addPrompt = "Add an agent source directory?"
@@ -748,9 +940,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	// Step 5: Install Agent Skill (SKILL.md)
 	fmt.Fprintln(out)
-	installSkill, err := prompter.PromptYesNo("Install/update the isess agent skill (SKILL.md)?", true)
-	if err != nil {
-		return err
+	installSkill := false
+	if !opts.skipSkill {
+		installSkill, err = prompter.PromptYesNo("Install/update the isess agent skill (SKILL.md)?", true)
+		if err != nil {
+			return err
+		}
 	}
 	if installSkill {
 		mgr := &skill.Manager{
@@ -791,9 +986,12 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	// Step 6: Initial index (and sync if configured)
 	fmt.Fprintln(out)
-	doIndex, err := prompter.PromptYesNo("Index local sessions now?", true)
-	if err != nil {
-		return err
+	doIndex := false
+	if !opts.skipIndex {
+		doIndex, err = prompter.PromptYesNo("Index local sessions now?", true)
+		if err != nil {
+			return err
+		}
 	}
 	if doIndex {
 		lk, err := acquireWriteLock(cfg)
@@ -858,7 +1056,6 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 
 	// Step 7: Background service
-	fmt.Fprintln(out)
 	svcLabel := "Install and start the background auto-indexer service (launchd/systemd)?"
 	if deps.serviceStatus != nil {
 		if st, err := deps.serviceStatus(); err == nil {
@@ -868,9 +1065,13 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			}
 		}
 	}
-	doService, err := prompter.PromptYesNo(svcLabel, true)
-	if err != nil {
-		return err
+	doService := false
+	if !opts.skipService {
+		fmt.Fprintln(out)
+		doService, err = prompter.PromptYesNo(svcLabel, true)
+		if err != nil {
+			return err
+		}
 	}
 	if doService && deps.installService != nil {
 		svcPath, err := deps.installService("", flags.configPath, filepath.Dir(cfg.DBPath))
@@ -884,6 +1085,20 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	fmt.Fprintln(out, "\nSetup complete! Try `isess status`, `isess list`, or `isess search <query>`.")
 	return nil
+}
+
+func printSourceList(out io.Writer, sources []config.SourceConfig, home string) {
+	for _, s := range sources {
+		syncLabel := ""
+		if !s.SyncEnabled() {
+			syncLabel = " [local-only]"
+		}
+		label := s.Agent
+		if s.Name != "" {
+			label += "/" + s.Name
+		}
+		fmt.Fprintf(out, "  - %-18s %s%s\n", label, formatShortPaths(s.AllPaths(), home), syncLabel)
+	}
 }
 
 type detectedCandidate struct {
