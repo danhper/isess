@@ -87,6 +87,8 @@ func (d *testDaemon) wait(t *testing.T, timeout time.Duration, desc string, cond
 	})
 }
 
+// Timeouts are generous because shared CI runners (notably macOS) can be slow;
+// passing runs return as soon as the condition holds.
 func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -151,11 +153,11 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 	d := startDaemon(t, ctx, cfg)
 
 	// 1. Daemon must stay alive, log sync unavailability, and index local sessions immediately.
-	d.wait(t, 5*time.Second, "sync unavailable log", func() bool {
+	d.wait(t, 20*time.Second, "sync unavailable log", func() bool {
 		return strings.Contains(d.logs.String(), "sync engine unavailable")
 	})
 
-	d.wait(t, 5*time.Second, "initial local session indexed", func() bool {
+	d.wait(t, 20*time.Second, "initial local session indexed", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -167,7 +169,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 
 	// 2. While keys remain unavailable, new local sessions must still be indexed by the daemon.
 	writeMinimalClaudeTranscript(t, claudeRoot, "22222222-2222-2222-2222-222222222222", "second session indexed offline")
-	d.wait(t, 5*time.Second, "second local session indexed while sync unavailable", func() bool {
+	d.wait(t, 20*time.Second, "second local session indexed while sync unavailable", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -206,7 +208,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 			t.Logf("last sync store inspection: %+v (err=%v)", lastInsp, lastInspErr)
 		}
 	})
-	d.wait(t, 5*time.Second, "sync engine recovery and encrypted push", func() bool {
+	d.wait(t, 20*time.Second, "sync engine recovery and encrypted push", func() bool {
 		lastInsp, lastInspErr = agecrypt.InspectStore(context.Background(), raw)
 		if lastInspErr != nil {
 			return false
@@ -257,7 +259,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 
 	d := startDaemon(t, ctx, cfg)
 
-	d.wait(t, 5*time.Second, "daemon started", func() bool {
+	d.wait(t, 20*time.Second, "daemon started", func() bool {
 		return strings.Contains(d.logs.String(), "daemon started")
 	})
 
@@ -273,7 +275,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.wait(t, 5*time.Second, "initial Orca session indexed via fsnotify", func() bool {
+	d.wait(t, 20*time.Second, "initial Orca session indexed via fsnotify", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -290,7 +292,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d.wait(t, 5*time.Second, "follow-up Orca turn indexed via fsnotify", func() bool {
+	d.wait(t, 20*time.Second, "follow-up Orca turn indexed via fsnotify", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
