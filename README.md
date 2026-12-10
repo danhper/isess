@@ -2,6 +2,16 @@
 
 Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
 
+## Setup with a Coding Agent
+
+The easiest way to install and configure `isess` is to let your coding agent (Claude Code, Codex, Cursor, …) do it. Copy and paste this prompt:
+
+```text
+Install and set up isess (https://github.com/danhper/isess) for me by following the agent runbook at https://raw.githubusercontent.com/danhper/isess/main/docs/agent-setup.md. Before enabling sync or running anything that indexes or pushes sessions, ask me which agent accounts to index, whether and where to sync (folder or S3), and whether to encrypt synced data. Finish by verifying the installation with `isess status`.
+```
+
+The [runbook](docs/agent-setup.md) covers installation, account detection, sync, encryption, background service setup, and verification end to end.
+
 ## Installation
 
 Download a prebuilt binary for your platform from the [GitHub releases](https://github.com/danhper/isess/releases) and put `isess` somewhere on your `PATH`, or install from source:
@@ -11,8 +21,6 @@ go install github.com/danhper/isess/cmd/isess@latest
 ```
 
 The examples below assume `isess` is on your `PATH`.
-
-> **Want a coding agent to install and set up `isess` for you?** Point your agent to [docs/agent-setup.md](docs/agent-setup.md) — it covers installation, account detection, sync, encryption, background service setup, and verification end to end.
 
 ## Quick Start
 
