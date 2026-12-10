@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/session"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 const vendorName = "cursor"

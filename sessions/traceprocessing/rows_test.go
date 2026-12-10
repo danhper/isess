@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func TestTallyRows(t *testing.T) {

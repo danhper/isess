@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/agytranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func TestBuildAntigravityTranscript(t *testing.T) {

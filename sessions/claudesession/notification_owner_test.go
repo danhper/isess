@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func buildNotificationLines(t *testing.T, lines ...string) (*session.Graph, *Report) {

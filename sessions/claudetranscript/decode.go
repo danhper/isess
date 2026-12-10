@@ -8,7 +8,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // Decode reads a transcript as classified lines.

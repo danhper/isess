@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func dynamicCallInput(namespace, tool, arguments string) string {

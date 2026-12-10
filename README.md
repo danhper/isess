@@ -1,4 +1,4 @@
-# `isess` (`indexed-sessions`)
+# `isess`
 
 Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
 
@@ -8,7 +8,7 @@ Index, full-text search, and sync coding-agent sessions from **Claude Code**, **
 go build -o isess ./cmd/isess
 
 # Initialize config (optionally pointing at a synced folder such as iCloud Drive, Syncthing, or Dropbox)
-./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/indexed-sessions"
+./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
 
 # Incrementally index local sessions across all 4 agents
 ./isess index
@@ -94,7 +94,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 # automatically.
 ```
 
-Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
+Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
 
 ## Architecture
 

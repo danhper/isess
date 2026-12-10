@@ -11,16 +11,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/daemon"
-	"github.com/danhper/indexed-sessions/internal/indexer"
-	"github.com/danhper/indexed-sessions/internal/skill"
-	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
-	"github.com/danhper/indexed-sessions/internal/sync/backend"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
-	"github.com/danhper/indexed-sessions/sessions/agytranscript"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
-	"github.com/danhper/indexed-sessions/skills"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/daemon"
+	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/internal/sync/agecrypt"
+	"github.com/danhper/isess/internal/sync/backend"
+	"github.com/danhper/isess/internal/sync/folder"
+	"github.com/danhper/isess/sessions/agytranscript"
+	"github.com/danhper/isess/sessions/vendors"
+	"github.com/danhper/isess/skills"
 	"github.com/spf13/cobra"
 )
 
@@ -96,7 +96,7 @@ Important rules:
   ` + "`isess status`" + `, and targeted by ` + "`isess skill`" + `. Include every agent/account
   you want to use (if ` + "`[[index.sources]]`" + ` is omitted, all 4 default agents are
   auto-discovered).
-- Each entry accepts ` + "`paths = [...]`" + ` (or single-path shorthand ` + "`path = \"...\"`" + `).
+- Each entry specifies ` + "`paths = [...]`" + ` with one or more directories for that account.
 - Supported agents & path conventions:
     claude       root dir (~/.claude, ~/.claude.personal) or .../projects
     codex        root dir (~/.codex, ~/.codex.personal) or .../sessions
@@ -136,7 +136,7 @@ Important rules:
 
   [sync]
   backend           = "folder"  # "" (disabled) or "folder"
-  folder_path       = "~/Library/Mobile Documents/com~apple~CloudDocs/indexed-sessions"
+  folder_path       = "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
   compact_threshold = 25
 
   [sync.encryption]

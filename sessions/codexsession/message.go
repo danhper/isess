@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func (f *threadState) addAssistantMessage(line codextranscript.Line, message *codextranscript.Message) error {

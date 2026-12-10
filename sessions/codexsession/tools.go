@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 type toolEvidence struct {

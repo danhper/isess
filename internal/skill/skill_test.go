@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/isess/internal/config"
 )
 
 func TestManagerInstallStatusUninstall(t *testing.T) {

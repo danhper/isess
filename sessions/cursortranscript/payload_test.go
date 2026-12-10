@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/danhper/indexed-sessions/sessions/cursorsession"
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/cursorsession"
+	"github.com/danhper/isess/sessions/cursortranscript"
 )
 
 type payloadWire struct {

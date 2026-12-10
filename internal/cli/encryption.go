@@ -10,9 +10,9 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
-	"github.com/danhper/indexed-sessions/internal/sync/backend"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/sync/agecrypt"
+	"github.com/danhper/isess/internal/sync/backend"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/shell"

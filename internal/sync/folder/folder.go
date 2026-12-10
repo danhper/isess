@@ -16,7 +16,7 @@ import (
 	"sort"
 	"strings"
 
-	isync "github.com/danhper/indexed-sessions/internal/sync"
+	isync "github.com/danhper/isess/internal/sync"
 )
 
 // Store implements sync.SyncStore backed by a filesystem directory.

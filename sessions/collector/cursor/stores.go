@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/cursortranscript"
 )
 
 // File is one concrete Cursor state.vscdb on disk.

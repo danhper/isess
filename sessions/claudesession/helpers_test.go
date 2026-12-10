@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func buildClaudeLines(t *testing.T, lines ...string) (*session.Graph, *Report) {
