@@ -72,9 +72,10 @@ type IndexConfig struct {
 	IndexThinking   bool     `toml:"index_thinking"`
 	IndexToolInput  bool     `toml:"index_tool_input"`
 	IndexToolOutput bool     `toml:"index_tool_output"`
-	MaxMessageBytes int      `toml:"max_message_bytes"`
+	// MaxMessageBytes caps each stored text field; -1 disables the cap.
+	MaxMessageBytes int `toml:"max_message_bytes"`
 	// MaxToolOutputBytes caps each stored tool output (index_tool_output);
-	// max_message_bytes still applies on top.
+	// max_message_bytes still applies on top. -1 disables this cap.
 	MaxToolOutputBytes int            `toml:"max_tool_output_bytes"`
 	IncludeAgentRuns   bool           `toml:"include_agent_runs"`
 	ExcludePaths       []string       `toml:"exclude_paths,omitempty"`
@@ -343,11 +344,18 @@ func (c *Config) normalize() {
 			c.MachineName = "unknown"
 		}
 	}
-	if c.Index.MaxMessageBytes <= 0 {
+	// 0 (or unset) means the default; any negative value means no limit.
+	switch {
+	case c.Index.MaxMessageBytes == 0:
 		c.Index.MaxMessageBytes = 64 * 1024
+	case c.Index.MaxMessageBytes < 0:
+		c.Index.MaxMessageBytes = -1 // model.NoLimit
 	}
-	if c.Index.MaxToolOutputBytes <= 0 {
+	switch {
+	case c.Index.MaxToolOutputBytes == 0:
 		c.Index.MaxToolOutputBytes = DefaultMaxToolOutputBytes
+	case c.Index.MaxToolOutputBytes < 0:
+		c.Index.MaxToolOutputBytes = -1 // model.NoLimit
 	}
 	c.Index.ExcludePaths = cleanExpandedPaths(c.Index.ExcludePaths)
 	if len(c.Index.Sources) > 0 {
