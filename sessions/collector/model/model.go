@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 // AgentRunDirPrefix is the prefix of temporary directories created for

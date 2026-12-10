@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"sort"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // Tree is the explicitly listed, fully decoded rollout set for one session.

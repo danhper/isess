@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/sqliteread"
+	"github.com/danhper/isess/sessions/sqliteread"
 )
 
 // SessionRef is the store index entry for one composer.

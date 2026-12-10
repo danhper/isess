@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 var classDiscards = map[codextranscript.Class]string{

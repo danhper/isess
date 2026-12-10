@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/sqliteread"
+	"github.com/danhper/isess/sessions/sqliteread"
 )
 
 // ToolCall represents one tool invocation recorded in a PLANNER_RESPONSE step.

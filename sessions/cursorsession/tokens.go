@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/cursortranscript"
+	"github.com/danhper/isess/sessions/cursortranscript"
 )
 
 type tokenEstimator struct {

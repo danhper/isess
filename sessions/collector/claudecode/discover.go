@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 
-	"github.com/danhper/indexed-sessions/sessions/collector/model"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/collector/model"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 // probeLines caps how many leading records are scanned when probing a

@@ -3,8 +3,8 @@ package claudesession
 import (
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // Report says what a transcript tree became, and what it did not.

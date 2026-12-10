@@ -3,7 +3,7 @@ package cursorsession
 import (
 	"fmt"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 // Report accounts for every bubble read and every row emitted.

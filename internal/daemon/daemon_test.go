@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/daemon"
-	"github.com/danhper/indexed-sessions/internal/store"
-	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/daemon"
+	"github.com/danhper/isess/internal/store"
+	"github.com/danhper/isess/internal/sync/agecrypt"
+	"github.com/danhper/isess/internal/sync/folder"
 )
 
 type lockedBuffer struct {
@@ -94,7 +94,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 	cfg.DBPath = filepath.Join(tmp, "data", "index.db")
 	cfg.Index.Agents = []string{"claude"}
 	cfg.Index.Sources = []config.SourceConfig{
-		{Agent: "claude", Name: "default", Path: claudeRoot},
+		{Agent: "claude", Name: "default", Paths: []string{claudeRoot}},
 	}
 	cfg.Sync = config.SyncConfig{
 		Backend:          "folder",

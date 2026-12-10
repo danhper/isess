@@ -12,12 +12,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/indexer"
-	"github.com/danhper/indexed-sessions/internal/store"
-	isync "github.com/danhper/indexed-sessions/internal/sync"
-	"github.com/danhper/indexed-sessions/internal/sync/backend"
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/store"
+	isync "github.com/danhper/isess/internal/sync"
+	"github.com/danhper/isess/internal/sync/backend"
+	"github.com/danhper/isess/sessions/vendors"
 	"github.com/fsnotify/fsnotify"
 )
 

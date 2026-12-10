@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/vendors"
+	"github.com/danhper/isess/sessions/vendors"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -93,7 +93,7 @@ sync = false
 [[index.sources]]
 agent = "claude"
 name = "personal"
-path = "~/.claude.personal/projects"
+paths = ["~/.claude.personal/projects"]
 
 [[index.sources]]
 agent = "antigravity"
@@ -121,7 +121,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 	if err != nil {
 		t.Fatalf("ResolveSources: %v", err)
 	}
-	// Passing .../projects directly (via legacy path shorthand) should keep ProjectsDir intact and derive RootDir as parent.
+	// Passing .../projects directly should keep ProjectsDir intact and derive RootDir as parent.
 	if len(resolved[1].ClaudeProjectsDirs) != 1 || filepath.Base(resolved[1].ClaudeProjectsDirs[0]) != "projects" ||
 		len(resolved[1].RootDirs) != 1 || filepath.Base(resolved[1].RootDirs[0]) != ".claude.personal" {
 		t.Fatalf("unexpected projects path normalization: %+v", resolved[1])
@@ -134,7 +134,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 
 	// Invalid agent should fail validation.
 	badPath := filepath.Join(dir, "bad.toml")
-	if err := os.WriteFile(badPath, []byte("[[index.sources]]\nagent = \"bogus\"\npath = \"/tmp\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(badPath, []byte("[[index.sources]]\nagent = \"bogus\"\npaths = [\"/tmp\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(badPath); err == nil {

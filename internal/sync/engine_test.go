@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/store"
-	isync "github.com/danhper/indexed-sessions/internal/sync"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/store"
+	isync "github.com/danhper/isess/internal/sync"
+	"github.com/danhper/isess/internal/sync/folder"
 )
 
 func makeBundle(id, agent, nativeID, machineID, title, text string, updatedAt int64) *model.SessionBundle {

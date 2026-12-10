@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/daemon"
-	"github.com/danhper/indexed-sessions/internal/indexer"
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/skill"
-	"github.com/danhper/indexed-sessions/internal/store"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/daemon"
+	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -27,7 +27,7 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize isess config file and machine identity",
-		Long: "Initialize ~/.config/indexed-sessions/config.toml (or $ISESS_CONFIG) with a\n" +
+		Long: "Initialize ~/.config/isess/config.toml (or $ISESS_CONFIG) with a\n" +
 			"machine identity and optional sync folder.\n\n" +
 			"For an interactive walkthrough (including multiple accounts, skill install,\n" +
 			"initial index, and background service), run `isess setup`. Run\n" +

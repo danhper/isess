@@ -1,6 +1,6 @@
 package traceprocessing
 
-import "github.com/danhper/indexed-sessions/sessions/session"
+import "github.com/danhper/isess/sessions/session"
 
 // RowTally is the non-serialized count of every graph row type.
 type RowTally struct {

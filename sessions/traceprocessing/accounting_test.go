@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/claudesession"
-	"github.com/danhper/indexed-sessions/sessions/codexsession"
-	"github.com/danhper/indexed-sessions/sessions/cursorsession"
-	"github.com/danhper/indexed-sessions/sessions/session"
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/claudesession"
+	"github.com/danhper/isess/sessions/codexsession"
+	"github.com/danhper/isess/sessions/cursorsession"
+	"github.com/danhper/isess/sessions/session"
+	"github.com/danhper/isess/sessions/traceprocessing"
 )
 
 func TestAccountingCompatibility(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/sqliteread"
+	"github.com/danhper/isess/sessions/sqliteread"
 )
 
 // Shape counts the source variants observed while decoding a store.

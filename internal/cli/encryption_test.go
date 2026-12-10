@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/model"
-	"github.com/danhper/indexed-sessions/internal/store"
-	"github.com/danhper/indexed-sessions/internal/sync/agecrypt"
-	"github.com/danhper/indexed-sessions/internal/sync/folder"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/store"
+	"github.com/danhper/isess/internal/sync/agecrypt"
+	"github.com/danhper/isess/internal/sync/folder"
 	"github.com/spf13/cobra"
 )
 

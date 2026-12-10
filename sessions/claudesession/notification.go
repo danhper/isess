@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 // A long-running tool hands off: its tool result says the command moved to the

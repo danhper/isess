@@ -1,4 +1,4 @@
-# `isess` (`indexed-sessions`)
+# `isess`
 
 Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
 
@@ -8,7 +8,7 @@ Index, full-text search, and sync coding-agent sessions from **Claude Code**, **
 go build -o isess ./cmd/isess
 
 # Initialize config (optionally pointing at a synced folder such as iCloud Drive, Syncthing, or Dropbox)
-./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/indexed-sessions"
+./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
 
 # Incrementally index local sessions across all 4 agents
 ./isess index
@@ -34,7 +34,7 @@ go build -o isess ./cmd/isess
 ./isess skill uninstall
 
 # Sync with other computers (optionally with age encryption at rest)
-./isess encryption init          # generate ~/.config/indexed-sessions/age.key (or --keychain / --identity-file)
+./isess encryption init          # generate ~/.config/isess/age.key (or --keychain / --identity-file)
 ./isess encryption migrate       # encrypt existing plaintext synced files in-place
 ./isess sync
 
@@ -54,13 +54,13 @@ folder_path = "~/Dropbox/misc/isess"
 
 [sync.encryption]
 method        = "age"
-identity_file = "~/.config/indexed-sessions/age.key" # mode 0600, kept outside sync folder
+identity_file = "~/.config/isess/age.key" # mode 0600, kept outside sync folder
 # Or load from OS keychain / secret manager (works unattended in launchd/systemd):
 # identity_command = ["security", "find-generic-password", "-a", "isess", "-s", "isess-age-key", "-w"]
 # identity_command = ["secret-tool", "lookup", "service", "isess-age-key", "account", "isess"]
 # Optional explicit multi-recipient list (defaults to the identity's own public key):
 # recipients       = ["age1...", "ssh-ed25519 ..."]
-# recipients_file  = "~/.config/indexed-sessions/recipients.txt"
+# recipients_file  = "~/.config/isess/recipients.txt"
 ```
 
 - Run `isess encryption init` (or `--keychain` to store in macOS Keychain / Linux Secret Service) to enable encryption, and `isess encryption migrate` to encrypt any existing plaintext `*.jsonl.gz` files across all machines in one step.
@@ -70,7 +70,7 @@ identity_file = "~/.config/indexed-sessions/age.key" # mode 0600, kept outside s
 
 ## Multiple Accounts
 
-To index multiple accounts for an agent (for example, work and personal Claude Code config directories), add `[[index.sources]]` entries in `~/.config/indexed-sessions/config.toml`:
+To index multiple accounts for an agent (for example, work and personal Claude Code config directories), add `[[index.sources]]` entries in `~/.config/isess/config.toml`:
 
 ```toml
 [[index.sources]]
@@ -94,7 +94,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 # automatically.
 ```
 
-Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
+Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
 
 ## Architecture
 

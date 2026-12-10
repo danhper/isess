@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/danhper/indexed-sessions/internal/cli"
+	"github.com/danhper/isess/internal/cli"
 )
 
 func main() {

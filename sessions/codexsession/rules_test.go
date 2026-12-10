@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func buildLines(t *testing.T, lines ...string) (*session.Graph, *Report) {

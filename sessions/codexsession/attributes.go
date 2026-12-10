@@ -7,8 +7,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/codextranscript"
+	"github.com/danhper/isess/sessions/session"
 )
 
 func (f *threadState) applyContext(line codextranscript.Line) {

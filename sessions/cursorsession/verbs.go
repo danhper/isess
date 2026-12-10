@@ -1,6 +1,6 @@
 package cursorsession
 
-import "github.com/danhper/indexed-sessions/sessions/session"
+import "github.com/danhper/isess/sessions/session"
 
 func toolVerb(name string) session.ToolVerb {
 	switch name {

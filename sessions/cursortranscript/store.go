@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/danhper/indexed-sessions/sessions/sqliteread"
+	"github.com/danhper/isess/sessions/sqliteread"
 )
 
 const (

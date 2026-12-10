@@ -1,6 +1,6 @@
 package claudesession
 
-import "github.com/danhper/indexed-sessions/sessions/session"
+import "github.com/danhper/isess/sessions/session"
 
 // verbs is the Claude tool name → our verb table.
 var verbs = map[string]session.ToolVerb{

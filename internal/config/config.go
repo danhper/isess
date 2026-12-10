@@ -26,38 +26,32 @@ type Config struct {
 // When any [[index.sources]] entries exist in config.toml, ONLY the configured
 // sources are indexed, watched, and targeted by `isess skill`. When
 // [[index.sources]] is empty, all default local agent stores are discovered.
-// Use Paths (or single-path shorthand Path) to list one or more directories
-// belonging to the same account (for example, Antigravity + Antigravity CLI,
-// or Cursor IDE + Cursor CLI).
+// Use Paths to list one or more directories belonging to the same account (for
+// example, Antigravity + Antigravity CLI, or Cursor IDE + Cursor CLI).
 type SourceConfig struct {
 	Agent string   `toml:"agent"`           // claude, codex, cursor, antigravity (aliases accepted)
 	Name  string   `toml:"name,omitempty"`  // optional account label (e.g. "work", "personal")
 	Paths []string `toml:"paths,omitempty"` // root/store paths belonging to this account
-	Path  string   `toml:"path,omitempty"`  // optional single-path shorthand (merged with Paths)
 	Sync  *bool    `toml:"sync,omitempty"`  // nil/true = push to sync store; false = local-only
 }
 
 // AllPaths returns all non-empty, ~-expanded, deduplicated paths configured on
-// this source (combining Paths and the single-path Path shorthand).
+// this source.
 func (s SourceConfig) AllPaths() []string {
 	var out []string
 	seen := make(map[string]bool)
-	add := func(raw string) {
+	for _, raw := range s.Paths {
 		p := strings.TrimSpace(raw)
 		if p == "" {
-			return
+			continue
 		}
 		p = filepath.Clean(expandHome(p))
 		if seen[p] {
-			return
+			continue
 		}
 		seen[p] = true
 		out = append(out, p)
 	}
-	for _, p := range s.Paths {
-		add(p)
-	}
-	add(s.Path)
 	return out
 }
 
@@ -69,17 +63,12 @@ func (s SourceConfig) SyncEnabled() bool {
 
 // IndexConfig controls local session collection and FTS indexing.
 type IndexConfig struct {
-	Agents            []string       `toml:"agents,omitempty"`
-	IndexThinking     bool           `toml:"index_thinking"`
-	MaxMessageBytes   int            `toml:"max_message_bytes"`
-	IncludeAgentRuns  bool           `toml:"include_agent_runs"`
-	ExcludePaths      []string       `toml:"exclude_paths,omitempty"`
-	Sources           []SourceConfig `toml:"sources,omitempty"`
-	ClaudeProjectsDir string         `toml:"claude_projects_dir,omitempty"`
-	CodexHomeDir      string         `toml:"codex_home_dir,omitempty"`
-	CursorStorePaths  []string       `toml:"cursor_store_paths,omitempty"`
-	CursorProjectsDir string         `toml:"cursor_projects_dir,omitempty"`
-	AntigravityRoots  []string       `toml:"antigravity_roots,omitempty"`
+	Agents           []string       `toml:"agents,omitempty"`
+	IndexThinking    bool           `toml:"index_thinking"`
+	MaxMessageBytes  int            `toml:"max_message_bytes"`
+	IncludeAgentRuns bool           `toml:"include_agent_runs"`
+	ExcludePaths     []string       `toml:"exclude_paths,omitempty"`
+	Sources          []SourceConfig `toml:"sources,omitempty"`
 }
 
 // EncryptionConfig configures optional client-side encryption for synced objects.
@@ -111,40 +100,40 @@ type DaemonConfig struct {
 	SyncIntervalSec     int `toml:"sync_interval_sec"`     // default 180 (3m)
 }
 
-// DefaultConfigPath returns ~/.config/indexed-sessions/config.toml (or ISESS_CONFIG).
+// DefaultConfigPath returns ~/.config/isess/config.toml (or ISESS_CONFIG).
 func DefaultConfigPath() string {
 	if p := os.Getenv("ISESS_CONFIG"); p != "" {
 		return expandHome(p)
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "indexed-sessions", "config.toml")
+		return filepath.Join(xdg, "isess", "config.toml")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "config.toml"
 	}
-	return filepath.Join(home, ".config", "indexed-sessions", "config.toml")
+	return filepath.Join(home, ".config", "isess", "config.toml")
 }
 
 // DefaultAgeKeyPath returns the default age identity file path next to config.toml
-// (~/.config/indexed-sessions/age.key).
+// (~/.config/isess/age.key).
 func DefaultAgeKeyPath() string {
 	return filepath.Join(filepath.Dir(DefaultConfigPath()), "age.key")
 }
 
-// DefaultDataDir returns ~/.local/share/indexed-sessions (or ISESS_DATA_DIR).
+// DefaultDataDir returns ~/.local/share/isess (or ISESS_DATA_DIR).
 func DefaultDataDir() string {
 	if p := os.Getenv("ISESS_DATA_DIR"); p != "" {
 		return expandHome(p)
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "indexed-sessions")
+		return filepath.Join(xdg, "isess")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".indexed-sessions"
+		return ".isess"
 	}
-	return filepath.Join(home, ".local", "share", "indexed-sessions")
+	return filepath.Join(home, ".local", "share", "isess")
 }
 
 // DefaultDBPath returns the default local SQLite database path.
@@ -247,11 +236,6 @@ func (c *Config) normalize() {
 	for i, s := range c.Index.Sources {
 		c.Index.Sources[i].Agent = strings.TrimSpace(s.Agent)
 		c.Index.Sources[i].Name = strings.TrimSpace(s.Name)
-		if strings.TrimSpace(s.Path) != "" {
-			c.Index.Sources[i].Path = expandHome(strings.TrimSpace(s.Path))
-		} else {
-			c.Index.Sources[i].Path = ""
-		}
 		if len(s.Paths) > 0 {
 			cleaned := make([]string, 0, len(s.Paths))
 			for _, p := range s.Paths {
@@ -261,21 +245,6 @@ func (c *Config) normalize() {
 			}
 			c.Index.Sources[i].Paths = cleaned
 		}
-	}
-	if c.Index.ClaudeProjectsDir != "" {
-		c.Index.ClaudeProjectsDir = expandHome(c.Index.ClaudeProjectsDir)
-	}
-	if c.Index.CodexHomeDir != "" {
-		c.Index.CodexHomeDir = expandHome(c.Index.CodexHomeDir)
-	}
-	if c.Index.CursorProjectsDir != "" {
-		c.Index.CursorProjectsDir = expandHome(c.Index.CursorProjectsDir)
-	}
-	for i, p := range c.Index.CursorStorePaths {
-		c.Index.CursorStorePaths[i] = expandHome(p)
-	}
-	for i, p := range c.Index.AntigravityRoots {
-		c.Index.AntigravityRoots[i] = expandHome(p)
 	}
 	if c.Sync.FolderPath != "" {
 		c.Sync.FolderPath = expandHome(c.Sync.FolderPath)

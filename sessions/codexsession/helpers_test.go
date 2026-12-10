@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/danhper/indexed-sessions/sessions/codextranscript"
-	collectcodex "github.com/danhper/indexed-sessions/sessions/collector/codex"
+	"github.com/danhper/isess/sessions/codextranscript"
+	collectcodex "github.com/danhper/isess/sessions/collector/codex"
 )
 
 func fixtureTree(t *testing.T) *codextranscript.Tree {

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/danhper/indexed-sessions/sessions/traceprocessing"
+	"github.com/danhper/isess/sessions/traceprocessing"
 
-	"github.com/danhper/indexed-sessions/sessions/claudetranscript"
-	"github.com/danhper/indexed-sessions/sessions/prompttext"
-	"github.com/danhper/indexed-sessions/sessions/session"
+	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/prompttext"
+	"github.com/danhper/isess/sessions/session"
 )
 
 const interruptMarker = "[Request interrupted by user"

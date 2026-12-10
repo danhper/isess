@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danhper/indexed-sessions/internal/config"
-	"github.com/danhper/indexed-sessions/internal/indexer"
-	"github.com/danhper/indexed-sessions/internal/store"
+	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/indexer"
+	"github.com/danhper/isess/internal/store"
 )
 
 func boolPtr(b bool) *bool { return &b }
@@ -53,8 +53,8 @@ func TestIndexerMultipleAccountsAndSyncControl(t *testing.T) {
 	cfg.DBPath = filepath.Join(tmp, "index.db")
 	cfg.Index.Agents = []string{"claude"}
 	cfg.Index.Sources = []config.SourceConfig{
-		{Agent: "claude", Name: "work", Path: workRoot, Sync: boolPtr(false)},
-		{Agent: "claude", Name: "personal", Path: personalRoot},
+		{Agent: "claude", Name: "work", Paths: []string{workRoot}, Sync: boolPtr(false)},
+		{Agent: "claude", Name: "personal", Paths: []string{personalRoot}},
 	}
 
 	st, err := store.Open(cfg.DBPath)
