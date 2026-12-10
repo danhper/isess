@@ -67,7 +67,7 @@ func newInitCmd(flags *appFlags) *cobra.Command {
 
 			cfg := config.Default()
 			if flags.dbPath != "" {
-				cfg.DBPath = flags.dbPath
+				cfg.DBPath = config.ExpandPath(flags.dbPath)
 			}
 			if machineName != "" {
 				cfg.MachineName = machineName

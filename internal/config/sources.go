@@ -344,7 +344,7 @@ func resolveDefaultSource(
 	case vendors.ClaudeCode:
 		switch {
 		case strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")) != "":
-			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))))
+			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")), home))
 			rs.RootDirs = []string{root}
 			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
 		case home != "":
@@ -356,7 +356,7 @@ func resolveDefaultSource(
 	case vendors.Codex:
 		switch {
 		case strings.TrimSpace(getenv("CODEX_HOME")) != "":
-			root := filepath.Clean(expandHome(strings.TrimSpace(getenv("CODEX_HOME"))))
+			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CODEX_HOME")), home))
 			rs.CodexHomeDirs = []string{root}
 			rs.RootDirs = []string{root}
 		case home != "":

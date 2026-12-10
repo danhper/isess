@@ -227,6 +227,7 @@ func loadRawIdentityInternal(ctx context.Context, cfg config.EncryptionConfig) (
 		return []byte(envRaw), "env:" + EnvIdentity, "", nil
 	}
 	if envFile := strings.TrimSpace(os.Getenv(EnvIdentityFile)); envFile != "" {
+		envFile = config.ExpandPath(envFile)
 		data, warn, rerr := readIdentityFileBytes(envFile)
 		return data, fmt.Sprintf("env:%s (%s)", EnvIdentityFile, envFile), warn, rerr
 	}
