@@ -1,5 +1,8 @@
 # `isess`
 
+[![CI](https://github.com/danhper/isess/actions/workflows/ci.yml/badge.svg)](https://github.com/danhper/isess/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
 
 ## Setup with a Coding Agent
@@ -13,6 +16,8 @@ Install and set up isess (https://github.com/danhper/isess) for me by following 
 The [runbook](docs/agent-setup.md) covers installation, account detection, sync, encryption, background service setup, and verification end to end.
 
 ## Installation
+
+Prebuilt binaries are available for Linux and macOS (amd64 and arm64). The background service supports launchd (macOS) and systemd user units (Linux). Building from source requires Go 1.27 or later.
 
 Download a prebuilt binary for your platform from the [GitHub releases](https://github.com/danhper/isess/releases) and put `isess` somewhere on your `PATH`, or install from source:
 
@@ -64,20 +69,6 @@ isess service restart
 isess service status
 ```
 
-### Profiling the daemon
-
-Set `ISESS_PPROF` to a listen address to expose Go's `net/http/pprof` endpoints and log the wall time, bytes allocated, and live heap of every index/sync pass. Profiling is off when the variable is unset.
-
-```bash
-ISESS_PPROF=127.0.0.1:6061 isess daemon
-# or, for the systemd user service:
-systemctl --user edit isess   # add: [Service]\nEnvironment=ISESS_PPROF=127.0.0.1:6061
-systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
-
-go tool pprof -sample_index=alloc_space -top "$(command -v isess)" http://127.0.0.1:6061/debug/pprof/allocs
-go tool pprof -top "$(command -v isess)" 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
-```
-
 ## S3-Compatible Sync
 
 In addition to synced folders (`backend = "folder"`), `isess` supports syncing directly to Amazon S3 or any S3-compatible object storage (**Cloudflare R2**, **MinIO**, **Backblaze B2**, **DigitalOcean Spaces**, **Wasabi**, **Tigris**, **Garage**, **Ceph**, etc.):
@@ -111,7 +102,7 @@ Synced session archives (`*.jsonl.gz.age`) can be client-side encrypted at rest 
 ```toml
 [sync]
 backend     = "folder"
-folder_path = "~/Dropbox/misc/isess"
+folder_path = "~/Dropbox/isess"
 
 [sync.encryption]
 method        = "age"
@@ -166,3 +157,32 @@ Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `co
 - **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
 - **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, atomic `folder` and pure-Go SigV4 `s3` (AWS S3 / R2 / MinIO / B2 / S3-compatible) stores, and optional client-side `age` encryption + OS keychain helpers.
 - **`internal/daemon/`** — Debounced `fsnotify` watcher + periodic sweep/sync loop + macOS `launchd` / Linux `systemd --user` service installer.
+
+## Development
+
+Common tasks are defined in the [`justfile`](justfile):
+
+```sh
+just check      # go vet, tests, and build
+just test-race  # tests with the race detector
+just fmt        # gofmt
+just run status # run isess from source
+```
+
+### Profiling the daemon
+
+Set `ISESS_PPROF` to a listen address to expose Go's `net/http/pprof` endpoints and log the wall time, bytes allocated, and live heap of every index/sync pass. Profiling is off when the variable is unset.
+
+```bash
+ISESS_PPROF=127.0.0.1:6061 isess daemon
+# or, for the systemd user service:
+systemctl --user edit isess   # add: [Service]\nEnvironment=ISESS_PPROF=127.0.0.1:6061
+systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
+
+go tool pprof -sample_index=alloc_space -top "$(command -v isess)" http://127.0.0.1:6061/debug/pprof/allocs
+go tool pprof -top "$(command -v isess)" 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
+```
+
+## License
+
+[MIT](LICENSE)
