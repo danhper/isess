@@ -118,18 +118,39 @@ type SessionBundle struct {
 
 // FinalizeOptions controls how a parsed session is normalized into a SessionBundle.
 type FinalizeOptions struct {
-	MachineID       string
-	MachineName     string
-	Account         string
-	NoSync          bool
+	MachineID   string
+	MachineName string
+	Account     string
+	NoSync      bool
+	// MaxMessageBytes caps each stored text field; 0 means 64 KiB and
+	// NoLimit (-1) means unlimited.
 	MaxMessageBytes int
 	// KeepToolInput keeps Message.ToolInput; when false it is dropped so it is
 	// neither stored, indexed, nor synced.
 	KeepToolInput bool
 	// KeepToolOutput does the same for Message.ToolOutput.
 	KeepToolOutput bool
-	// MaxToolOutputBytes caps a kept ToolOutput; 0 means MaxMessageBytes.
+	// MaxToolOutputBytes caps a kept ToolOutput, within MaxMessageBytes; 0 or
+	// NoLimit (-1) leave only MaxMessageBytes.
 	MaxToolOutputBytes int
+}
+
+// NoLimit disables a byte cap in FinalizeOptions (and in config.toml).
+const NoLimit = -1
+
+// toolSummaryMaxBytes bounds the one-line tool summary regardless of other caps.
+const toolSummaryMaxBytes = 4096
+
+// minCap returns the tighter of two byte caps, where 0 means unlimited.
+func minCap(a, b int) int {
+	switch {
+	case a == 0:
+		return b
+	case b == 0:
+		return a
+	default:
+		return min(a, b)
+	}
 }
 
 var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}`)
@@ -137,14 +158,17 @@ var dataURIRegex = regexp.MustCompile(`data:[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+;base
 // FinalizeBundle normalizes a parsed Session and its Messages into a canonical,
 // hash-stamped SessionBundle ready for SQLite storage and syncing.
 func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *SessionBundle {
+	// Below, a byte cap of 0 means unlimited (see sanitizeText).
 	maxBytes := opts.MaxMessageBytes
-	if maxBytes <= 0 {
+	switch {
+	case maxBytes == 0:
 		maxBytes = 64 * 1024
+	case maxBytes < 0:
+		maxBytes = 0
 	}
-
 	maxOutputBytes := maxBytes
 	if opts.MaxToolOutputBytes > 0 {
-		maxOutputBytes = min(opts.MaxToolOutputBytes, maxBytes)
+		maxOutputBytes = minCap(opts.MaxToolOutputBytes, maxBytes)
 	}
 
 	s := *sess
@@ -190,7 +214,7 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 	for _, m := range rawMsgs {
 		m.Content = sanitizeText(m.Content, maxBytes)
 		m.Thinking = sanitizeText(m.Thinking, maxBytes)
-		m.ToolSummary = sanitizeText(m.ToolSummary, min(maxBytes, 4096))
+		m.ToolSummary = sanitizeText(m.ToolSummary, minCap(maxBytes, toolSummaryMaxBytes))
 		if opts.KeepToolInput {
 			m.ToolInput = sanitizeText(m.ToolInput, maxBytes)
 		} else {

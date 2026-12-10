@@ -125,3 +125,28 @@ func TestFinalizeBundleMaxToolOutputBytes(t *testing.T) {
 		t.Fatalf("output not capped by max_message_bytes: %d", strings.Count(out, "x"))
 	}
 }
+
+func TestFinalizeBundleNoLimit(t *testing.T) {
+	big := strings.Repeat("x", 100*1024)
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", Content: big, ToolSummary: big, ToolOutput: big}}
+	sess := &model.Session{Agent: "claude", NativeID: "s"}
+	count := func(opts model.FinalizeOptions) (content, summary, output int) {
+		m := model.FinalizeBundle(sess, raw, opts).Messages[0]
+		return strings.Count(m.Content, "x"), strings.Count(m.ToolSummary, "x"), strings.Count(m.ToolOutput, "x")
+	}
+	for _, tc := range []struct {
+		name                     string
+		opts                     model.FinalizeOptions
+		content, summary, output int
+	}{
+		{"defaults", model.FinalizeOptions{KeepToolOutput: true}, 64 * 1024, 4096, 64 * 1024},
+		{"no message cap", model.FinalizeOptions{KeepToolOutput: true, MaxMessageBytes: model.NoLimit}, len(big), 4096, len(big)},
+		{"no message cap, output capped", model.FinalizeOptions{KeepToolOutput: true, MaxMessageBytes: model.NoLimit, MaxToolOutputBytes: 1000}, len(big), 4096, 1000},
+		{"no output cap", model.FinalizeOptions{KeepToolOutput: true, MaxToolOutputBytes: model.NoLimit}, 64 * 1024, 4096, 64 * 1024},
+	} {
+		c, s, o := count(tc.opts)
+		if c != tc.content || s != tc.summary || o != tc.output {
+			t.Errorf("%s: content=%d summary=%d output=%d, want %d %d %d", tc.name, c, s, o, tc.content, tc.summary, tc.output)
+		}
+	}
+}

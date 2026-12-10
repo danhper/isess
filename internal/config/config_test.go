@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -79,4 +80,29 @@ func TestDefaultDataDir(t *testing.T) {
 			t.Fatalf("DefaultDataDir() = %q, want %q", got, custom)
 		}
 	})
+}
+
+func TestLoadByteCaps(t *testing.T) {
+	for _, tc := range []struct {
+		toml             string
+		wantMsg, wantOut int
+	}{
+		{"", 64 * 1024, DefaultMaxToolOutputBytes},
+		{"max_message_bytes = 0\nmax_tool_output_bytes = 0", 64 * 1024, DefaultMaxToolOutputBytes},
+		{"max_message_bytes = -1\nmax_tool_output_bytes = -1", -1, -1},
+		{"max_message_bytes = -5\nmax_tool_output_bytes = 100", -1, 100},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("[index]\n"+tc.toml+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", tc.toml, err)
+		}
+		if cfg.Index.MaxMessageBytes != tc.wantMsg || cfg.Index.MaxToolOutputBytes != tc.wantOut {
+			t.Errorf("Load(%q): max_message_bytes=%d max_tool_output_bytes=%d, want %d and %d",
+				tc.toml, cfg.Index.MaxMessageBytes, cfg.Index.MaxToolOutputBytes, tc.wantMsg, tc.wantOut)
+		}
+	}
 }
