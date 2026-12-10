@@ -2,10 +2,12 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -17,6 +19,7 @@ import (
 	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/skill"
 	"github.com/danhper/isess/internal/store"
+	isync "github.com/danhper/isess/internal/sync"
 	"github.com/spf13/cobra"
 )
 
@@ -43,7 +46,7 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 			}
 			defer lk.Release()
 
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
@@ -58,23 +61,14 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				return writeJSON(out, rep)
 			}
 			fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
 				rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
-			if len(rep.ByAgent) > 0 {
-				for _, k := range sortedKeys(rep.ByAgent) {
-					fmt.Fprintf(out, "  %-12s %d\n", k, rep.ByAgent[k])
-				}
-			}
-			if len(rep.ByAccount) > 0 {
-				fmt.Fprintln(out, "By account:")
-				for _, k := range sortedKeys(rep.ByAccount) {
-					fmt.Fprintf(out, "  %-12s %d\n", k, rep.ByAccount[k])
-				}
-			}
+			printCountSection(out, "", 12, rep.ByAgent)
+			printCountSection(out, "By account:", 12, rep.ByAccount)
 			for i, e := range rep.Errors {
 				if i >= 10 {
 					fmt.Fprintf(out, "  ... and %d more errors (use --json to inspect all)\n", len(rep.Errors)-10)
@@ -110,18 +104,18 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 			}
 			defer lk.Release()
 
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
 			defer st.Close()
 
-			eng, err := newSyncEngine(cmd.Context(), cfg, st)
+			eng, err := isync.NewEngineFromConfig(cmd.Context(), cfg, st)
 			if err != nil {
 				return err
 			}
 
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if compact {
 				if err := eng.Compact(cmd.Context()); err != nil {
 					return err
@@ -148,8 +142,8 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 				if asJSON {
 					return writeJSON(out, rep)
 				}
-				fmt.Fprintf(out, "Pulled %d updated, %d deleted from %d objects (errors=%d)\n",
-					rep.SessionsUpdated, rep.SessionsDeleted, rep.ObjectsRead, len(rep.Errors))
+				fmt.Fprintf(out, "Pulled %d updated from %d objects (errors=%d)\n",
+					rep.SessionsUpdated, rep.ObjectsRead, len(rep.Errors))
 				return nil
 			}
 
@@ -160,8 +154,8 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 			if asJSON {
 				return writeJSON(out, rep)
 			}
-			fmt.Fprintf(out, "Synced in %dms: pulled=%d (objects=%d deleted=%d) pushed=%d (%s, compacted=%v)\n",
-				rep.DurationMs, rep.Pull.SessionsUpdated, rep.Pull.ObjectsRead, rep.Pull.SessionsDeleted,
+			fmt.Fprintf(out, "Synced in %dms: pulled=%d (objects=%d) pushed=%d (%s, compacted=%v)\n",
+				rep.DurationMs, rep.Pull.SessionsUpdated, rep.Pull.ObjectsRead,
 				rep.Push.SessionsPushed, formatBytes(int64(rep.Push.BytesWritten)), rep.Push.Compacted)
 			for _, e := range rep.Pull.Errors {
 				fmt.Fprintf(out, "  warn: %s\n", e)
@@ -225,7 +219,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
@@ -255,7 +249,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				return err
 			}
 
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if f.asJSON {
 				return writeJSON(out, hits)
 			}
@@ -317,7 +311,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
@@ -342,7 +336,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				return err
 			}
 
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if f.asJSON {
 				return writeJSON(out, sessions)
 			}
@@ -408,7 +402,7 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
@@ -420,7 +414,7 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			}
 
 			shown, totalEligible := filterShowMessages(b.Messages, opts)
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				copyBundle := *b
 				copyBundle.Messages = shown
@@ -527,7 +521,7 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			st, err := flags.openStore(cfg)
+			st, err := store.Open(cfg.DBPath)
 			if err != nil {
 				return err
 			}
@@ -544,10 +538,6 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			}
 
 			detectedSources := detectAgentSources(cfg)
-			detectedMap := make(map[string][]string, len(detectedSources))
-			for _, ds := range detectedSources {
-				detectedMap[ds.Label] = append(detectedMap[ds.Label], ds.Paths...)
-			}
 			encStatus := gatherEncryptionStatus(cmd.Context(), cfg)
 			payload := map[string]any{
 				"machine_id":       cfg.MachineID,
@@ -558,11 +548,10 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				"service":          svcStatus,
 				"skills":           skillStatuses,
 				"stats":            stats,
-				"detected":         detectedMap,
 				"detected_sources": detectedSources,
 			}
 
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				return writeJSON(out, payload)
 			}
@@ -570,26 +559,9 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			fmt.Fprintf(out, "Database:  %s (%s)\n", cfg.DBPath, formatBytes(stats.DBSizeBytes))
 			fmt.Fprintf(out, "Sessions:  %d total (%d messages, latest %s)\n",
 				stats.TotalSessions, stats.TotalMessages, formatTimestamp(stats.LastUpdatedAt))
-			if len(stats.ByAgent) > 0 {
-				fmt.Fprintln(out, "By agent:")
-				keys := sortedKeys(stats.ByAgent)
-				for _, k := range keys {
-					fmt.Fprintf(out, "  %-14s %d\n", k, stats.ByAgent[k])
-				}
-			}
-			if len(stats.ByAccount) > 0 {
-				fmt.Fprintln(out, "By account:")
-				for _, k := range sortedKeys(stats.ByAccount) {
-					fmt.Fprintf(out, "  %-14s %d\n", k, stats.ByAccount[k])
-				}
-			}
-			if len(stats.ByMachine) > 0 {
-				fmt.Fprintln(out, "By machine:")
-				keys := sortedKeys(stats.ByMachine)
-				for _, k := range keys {
-					fmt.Fprintf(out, "  %-24s %d\n", k, stats.ByMachine[k])
-				}
-			}
+			printCountSection(out, "By agent:", 14, stats.ByAgent)
+			printCountSection(out, "By account:", 14, stats.ByAccount)
+			printCountSection(out, "By machine:", 24, stats.ByMachine)
 			if cfg.Sync.Backend != "" {
 				encTag := ""
 				if cfg.Sync.Encryption.Enabled() {
@@ -669,7 +641,7 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(ensureStdout(cmd), "Installed and started service: %s\n", p)
+				fmt.Fprintf(cmd.OutOrStdout(), "Installed and started service: %s\n", p)
 				return nil
 			},
 		},
@@ -681,7 +653,7 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 				if err := daemon.UninstallService(); err != nil {
 					return err
 				}
-				fmt.Fprintln(ensureStdout(cmd), "Uninstalled background service.")
+				fmt.Fprintln(cmd.OutOrStdout(), "Uninstalled background service.")
 				return nil
 			},
 		},
@@ -694,7 +666,7 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(ensureStdout(cmd), "Restarted service: %s\n", p)
+				fmt.Fprintf(cmd.OutOrStdout(), "Restarted service: %s\n", p)
 				return nil
 			},
 		},
@@ -707,7 +679,7 @@ func newServiceCmd(flags *appFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				fmt.Fprintln(ensureStdout(cmd), s)
+				fmt.Fprintln(cmd.OutOrStdout(), s)
 				return nil
 			},
 		},
@@ -732,7 +704,7 @@ func detectAgentSources(cfg config.Config) []detectedSource {
 	for _, src := range sources {
 		out = append(out, detectedSource{
 			Label:       src.DisplayLabel(),
-			Agent:       string(src.Agent),
+			Agent:       src.Agent,
 			Account:     src.Account,
 			SyncEnabled: src.SyncEnabled,
 			Paths:       src.DetectedPaths(),
@@ -741,13 +713,16 @@ func detectAgentSources(cfg config.Config) []detectedSource {
 	return out
 }
 
-func sortedKeys(m map[string]int) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+func printCountSection(out io.Writer, heading string, width int, counts map[string]int) {
+	if len(counts) == 0 {
+		return
 	}
-	sort.Strings(keys)
-	return keys
+	if heading != "" {
+		fmt.Fprintln(out, heading)
+	}
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		fmt.Fprintf(out, "  %-*s %d\n", width, k, counts[k])
+	}
 }
 
 func nonEmpty(a, b string) string {

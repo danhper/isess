@@ -11,14 +11,9 @@ import (
 	"github.com/danhper/isess/internal/sessions"
 )
 
-// ParseAgentSlug normalizes a user-supplied agent name or alias to a canonical agent slug.
-func ParseAgentSlug(raw string) (string, bool) {
-	return model.ParseAgent(raw)
-}
-
 func (c *Config) validate() error {
 	for i, s := range c.Index.Sources {
-		if _, ok := ParseAgentSlug(s.Agent); !ok {
+		if _, ok := model.ParseAgent(s.Agent); !ok {
 			return fmt.Errorf("index.sources[%d]: unknown agent %q (use claude, codex, cursor, antigravity)", i, s.Agent)
 		}
 		if len(s.AllPaths()) == 0 {
@@ -38,7 +33,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("sync.s3.bucket %q must be a bucket name without slashes or whitespace (use sync.s3.prefix for key prefixes)", c.Sync.S3.Bucket)
 		}
 		if c.Sync.S3.Endpoint != "" {
-			if err := validateEndpointURL(c.Sync.S3.Endpoint); err != nil {
+			if _, err := ParseEndpointURL(c.Sync.S3.Endpoint); err != nil {
 				return fmt.Errorf("sync.s3.endpoint: %w", err)
 			}
 		}
@@ -52,7 +47,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("sync.encryption.method: unsupported method %q (supported: age)", c.Sync.Encryption.Method)
 	}
 	if c.Sync.Encryption.IdentityFile != "" && c.Sync.FolderPath != "" {
-		if pathWithinDir(c.Sync.Encryption.IdentityFile, c.Sync.FolderPath) {
+		if PathWithinDir(c.Sync.Encryption.IdentityFile, c.Sync.FolderPath) {
 			return fmt.Errorf("sync.encryption.identity_file (%s) must not be inside sync.folder_path (%s)",
 				c.Sync.Encryption.IdentityFile, c.Sync.FolderPath)
 		}
@@ -60,30 +55,30 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func validateEndpointURL(raw string) error {
-	candidate := raw
+// ParseEndpointURL validates and normalizes an HTTP(S) S3 endpoint URL.
+func ParseEndpointURL(raw string) (*url.URL, error) {
+	candidate := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if !strings.Contains(candidate, "://") {
 		candidate = "https://" + candidate
 	}
 	u, err := url.Parse(candidate)
 	if err != nil {
-		return fmt.Errorf("invalid URL %q: %w", raw, err)
+		return nil, fmt.Errorf("invalid URL %q: %w", raw, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("unsupported scheme %q (use http or https)", u.Scheme)
+		return nil, fmt.Errorf("unsupported scheme %q (use http or https)", u.Scheme)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("missing host in %q", raw)
+		return nil, fmt.Errorf("missing host in %q", raw)
 	}
-	return nil
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u, nil
 }
 
 // PathWithinDir reports whether targetPath is equal to or inside dirPath.
 func PathWithinDir(targetPath, dirPath string) bool {
-	return pathWithinDir(targetPath, dirPath)
-}
-
-func pathWithinDir(targetPath, dirPath string) bool {
 	absTarget, err := filepath.Abs(targetPath)
 	if err != nil {
 		return false
@@ -127,10 +122,8 @@ func evalExistingSymlinks(p string) string {
 // back to env vars and OS defaults when [[index.sources]] is empty.
 type ResolvedSource struct {
 	Agent       string
-	Account     string   // optional account label (e.g. "work", "personal"); empty for default
-	RootDirs    []string // agent root directories (e.g. ~/.claude, ~/.codex, ~/.cursor) if applicable
+	Account     string // optional account label (e.g. "work", "personal"); empty for default
 	SyncEnabled bool
-	Configured  bool // true when produced from [[index.sources]]
 
 	ClaudeProjectsDirs []string
 	CodexHomeDirs      []string
@@ -143,7 +136,7 @@ type ResolvedSource struct {
 // "claude_code" or "claude_code (personal)").
 func (s ResolvedSource) DisplayLabel() string {
 	if s.Account == "" {
-		return string(s.Agent)
+		return s.Agent
 	}
 	return fmt.Sprintf("%s (%s)", s.Agent, s.Account)
 }
@@ -268,7 +261,7 @@ func resolveSourcesWith(
 	if len(cfg.Index.Sources) > 0 {
 		out := make([]ResolvedSource, 0, len(cfg.Index.Sources))
 		for _, sc := range cfg.Index.Sources {
-			slug, _ := ParseAgentSlug(sc.Agent)
+			slug, _ := model.ParseAgent(sc.Agent)
 			out = append(out, resolveConfiguredSource(slug, sc))
 		}
 		return out, nil
@@ -286,7 +279,6 @@ func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 		Agent:       slug,
 		Account:     strings.TrimSpace(sc.Name),
 		SyncEnabled: sc.SyncEnabled(),
-		Configured:  true,
 	}
 
 	for _, p := range sc.AllPaths() {
@@ -294,20 +286,15 @@ func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 		case model.AgentClaudeCode:
 			if filepath.Base(p) == "projects" {
 				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, p)
-				rs.RootDirs = append(rs.RootDirs, filepath.Dir(p))
 			} else {
-				rs.RootDirs = append(rs.RootDirs, p)
 				rs.ClaudeProjectsDirs = append(rs.ClaudeProjectsDirs, filepath.Join(p, "projects"))
 			}
 
 		case model.AgentCodex:
 			if filepath.Base(p) == "sessions" {
-				parent := filepath.Dir(p)
-				rs.CodexHomeDirs = append(rs.CodexHomeDirs, parent)
-				rs.RootDirs = append(rs.RootDirs, parent)
+				rs.CodexHomeDirs = append(rs.CodexHomeDirs, filepath.Dir(p))
 			} else {
 				rs.CodexHomeDirs = append(rs.CodexHomeDirs, p)
-				rs.RootDirs = append(rs.RootDirs, p)
 			}
 
 		case model.AgentCursor:
@@ -315,9 +302,7 @@ func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 				rs.CursorStorePaths = append(rs.CursorStorePaths, p)
 			} else if filepath.Base(p) == "projects" {
 				rs.CursorProjectsDirs = append(rs.CursorProjectsDirs, p)
-				rs.RootDirs = append(rs.RootDirs, filepath.Dir(p))
 			} else {
-				rs.RootDirs = append(rs.RootDirs, p)
 				rs.CursorProjectsDirs = append(rs.CursorProjectsDirs, filepath.Join(p, "projects"))
 				for _, cand := range []string{
 					filepath.Join(p, "state.vscdb"),
@@ -332,12 +317,10 @@ func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 			}
 
 		case model.AgentAntigravity:
-			rs.RootDirs = append(rs.RootDirs, p)
 			rs.AntigravityRoots = append(rs.AntigravityRoots, p)
 		}
 	}
 
-	rs.RootDirs = dedupePaths(rs.RootDirs)
 	rs.ClaudeProjectsDirs = dedupePaths(rs.ClaudeProjectsDirs)
 	rs.CodexHomeDirs = dedupePaths(rs.CodexHomeDirs)
 	rs.CursorStorePaths = dedupePaths(rs.CursorStorePaths)
@@ -363,24 +346,17 @@ func resolveDefaultSource(
 		switch {
 		case strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")) != "":
 			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")), home))
-			rs.RootDirs = []string{root}
 			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
 		case home != "":
-			root := filepath.Join(home, ".claude")
-			rs.RootDirs = []string{root}
-			rs.ClaudeProjectsDirs = []string{filepath.Join(root, "projects")}
+			rs.ClaudeProjectsDirs = []string{filepath.Join(home, ".claude", "projects")}
 		}
 
 	case model.AgentCodex:
 		switch {
 		case strings.TrimSpace(getenv("CODEX_HOME")) != "":
-			root := filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CODEX_HOME")), home))
-			rs.CodexHomeDirs = []string{root}
-			rs.RootDirs = []string{root}
+			rs.CodexHomeDirs = []string{filepath.Clean(ExpandPathWith(strings.TrimSpace(getenv("CODEX_HOME")), home))}
 		case home != "":
-			root := filepath.Join(home, ".codex")
-			rs.CodexHomeDirs = []string{root}
-			rs.RootDirs = []string{root}
+			rs.CodexHomeDirs = []string{filepath.Join(home, ".codex")}
 		}
 
 	case model.AgentCursor:
@@ -392,9 +368,7 @@ func resolveDefaultSource(
 			}
 		}
 		if home != "" {
-			root := filepath.Join(home, ".cursor")
-			rs.RootDirs = []string{root}
-			rs.CursorProjectsDirs = []string{filepath.Join(root, "projects")}
+			rs.CursorProjectsDirs = []string{filepath.Join(home, ".cursor", "projects")}
 		}
 
 	case model.AgentAntigravity:

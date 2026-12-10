@@ -121,9 +121,8 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 	if err != nil {
 		t.Fatalf("ResolveSources: %v", err)
 	}
-	// Passing .../projects directly should keep ProjectsDir intact and derive RootDir as parent.
-	if len(resolved[1].ClaudeProjectsDirs) != 1 || filepath.Base(resolved[1].ClaudeProjectsDirs[0]) != "projects" ||
-		len(resolved[1].RootDirs) != 1 || filepath.Base(resolved[1].RootDirs[0]) != ".claude.personal" {
+	// Passing .../projects directly should keep ProjectsDir intact.
+	if len(resolved[1].ClaudeProjectsDirs) != 1 || filepath.Base(resolved[1].ClaudeProjectsDirs[0]) != "projects" {
 		t.Fatalf("unexpected projects path normalization: %+v", resolved[1])
 	}
 	// Multi-path antigravity source combines both roots under one account.

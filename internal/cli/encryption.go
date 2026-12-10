@@ -12,6 +12,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/danhper/isess/internal/config"
+	"github.com/danhper/isess/internal/daemon"
 	isync "github.com/danhper/isess/internal/sync"
 	"github.com/spf13/cobra"
 )
@@ -57,7 +58,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 
 			if useKeychain && identityCommandStr != "" {
 				return fmt.Errorf("cannot combine --keychain and --identity-command")
@@ -74,7 +75,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 
 			switch {
 			case identityCommandStr != "":
-				argv, err := splitShellArgs(identityCommandStr)
+				argv, err := isync.SplitShellArgs(identityCommandStr)
 				if err != nil {
 					return fmt.Errorf("parsing --identity-command: %w", err)
 				}
@@ -95,7 +96,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 						return err
 					}
 				case identityFile != "":
-					raw, err := os.ReadFile(expandTilde(identityFile))
+					raw, err := os.ReadFile(config.ExpandPath(strings.TrimSpace(identityFile)))
 					if err != nil {
 						return fmt.Errorf("reading %s: %w", identityFile, err)
 					}
@@ -127,7 +128,7 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 						keyPath = filepath.Join(filepath.Dir(cfgPath), "age.key")
 					}
 				}
-				expandedKeyPath := expandTilde(keyPath)
+				expandedKeyPath := config.ExpandPath(strings.TrimSpace(keyPath))
 				if cfg.Sync.FolderPath != "" && config.PathWithinDir(expandedKeyPath, cfg.Sync.FolderPath) {
 					return fmt.Errorf("identity file %s must not be inside sync folder %s", expandedKeyPath, cfg.Sync.FolderPath)
 				}
@@ -317,7 +318,7 @@ func newEncryptionStatusCmd(flags *appFlags) *cobra.Command {
 				return err
 			}
 			st := gatherEncryptionStatus(cmd.Context(), cfg)
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				return writeJSON(out, st)
 			}
@@ -377,7 +378,7 @@ func newEncryptionPubkeyCmd(flags *appFlags) *cobra.Command {
 			if configured {
 				keys = ks.RecipientStrings()
 			}
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			for _, k := range keys {
 				fmt.Fprintln(out, k)
 			}
@@ -415,9 +416,9 @@ func newEncryptionExportCmd(flags *appFlags) *cobra.Command {
 				return err
 			}
 
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if strings.TrimSpace(outputPath) != "" {
-				target := expandTilde(outputPath)
+				target := config.ExpandPath(strings.TrimSpace(outputPath))
 				if cfg.Sync.FolderPath != "" && config.PathWithinDir(target, cfg.Sync.FolderPath) {
 					return fmt.Errorf("output path %s must not be inside sync folder %s", target, cfg.Sync.FolderPath)
 				}
@@ -429,11 +430,7 @@ func newEncryptionExportCmd(flags *appFlags) *cobra.Command {
 			}
 
 			if isTerminalWriter(out) {
-				errOut := cmd.ErrOrStderr()
-				if errOut == nil {
-					errOut = os.Stderr
-				}
-				fmt.Fprintln(errOut, "Warning: printing private key to terminal; keep it secret and never place it in your sync folder.")
+				fmt.Fprintln(cmd.ErrOrStderr(), "Warning: printing private key to terminal; keep it secret and never place it in your sync folder.")
 			}
 			_, err = out.Write(raw)
 			return err
@@ -449,6 +446,31 @@ func isTerminalWriter(w io.Writer) bool {
 	return ok && isTerminalFile(f)
 }
 
+func openEncryptionRemote(ctx context.Context, flags *appFlags) (isync.SyncStore, *isync.KeySet, *daemon.FileLock, error) {
+	cfg, err := flags.loadConfig()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if !cfg.Sync.Encryption.Enabled() {
+		return nil, nil, nil, fmt.Errorf("sync encryption is not enabled; run `isess encryption init` first")
+	}
+	lk, err := acquireWriteLock(cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	raw, err := isync.OpenRaw(ctx, cfg.Sync)
+	if err != nil {
+		lk.Release()
+		return nil, nil, nil, err
+	}
+	ks, err := isync.LoadKeySet(ctx, cfg.Sync.Encryption)
+	if err != nil {
+		lk.Release()
+		return nil, nil, nil, fmt.Errorf("loading age encryption keys: %w", err)
+	}
+	return raw, ks, lk, nil
+}
+
 func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 	var dryRun, asJSON, allowUnverifiedRecipients bool
 
@@ -459,33 +481,17 @@ func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 			"configured SyncStore into *.jsonl.gz.age, verify decryption before deleting\n" +
 			"plaintext originals, and update format.json to require age encryption.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := flags.loadConfig()
-			if err != nil {
-				return err
-			}
-			if !cfg.Sync.Encryption.Enabled() {
-				return fmt.Errorf("sync encryption is not enabled; run `isess encryption init` first")
-			}
-			lk, err := acquireWriteLock(cfg)
+			raw, ks, lk, err := openEncryptionRemote(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 			defer lk.Release()
 
-			raw, err := isync.OpenRaw(cmd.Context(), cfg.Sync)
-			if err != nil {
-				return err
-			}
-			ks, err := isync.LoadKeySet(cmd.Context(), cfg.Sync.Encryption)
-			if err != nil {
-				return fmt.Errorf("loading age encryption keys: %w", err)
-			}
-
 			rep, merr := isync.Migrate(cmd.Context(), raw, ks, isync.MigrateOptions{
 				DryRun:                    dryRun,
 				AllowUnverifiedRecipients: allowUnverifiedRecipients,
 			})
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				_ = writeJSON(out, rep)
 				return merr
@@ -522,31 +528,15 @@ func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 			"any --old-identity-file keys) and re-encrypt them to the current recipients\n" +
 			"for key rotation or recipient changes. Also migrates any stray plaintext files.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := flags.loadConfig()
-			if err != nil {
-				return err
-			}
-			if !cfg.Sync.Encryption.Enabled() {
-				return fmt.Errorf("sync encryption is not enabled; run `isess encryption init` first")
-			}
-			lk, err := acquireWriteLock(cfg)
+			raw, ks, lk, err := openEncryptionRemote(cmd.Context(), flags)
 			if err != nil {
 				return err
 			}
 			defer lk.Release()
 
-			raw, err := isync.OpenRaw(cmd.Context(), cfg.Sync)
-			if err != nil {
-				return err
-			}
-			ks, err := isync.LoadKeySet(cmd.Context(), cfg.Sync.Encryption)
-			if err != nil {
-				return fmt.Errorf("loading age encryption keys: %w", err)
-			}
-
 			var oldIDs []age.Identity
 			for _, p := range oldIdentityFiles {
-				ids, _, err := isync.LoadIdentitiesFromFile(expandTilde(p))
+				ids, _, err := isync.LoadIdentitiesFromFile(config.ExpandPath(strings.TrimSpace(p)))
 				if err != nil {
 					return fmt.Errorf("loading --old-identity-file %s: %w", p, err)
 				}
@@ -558,7 +548,7 @@ func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 				OldIdentities:             oldIDs,
 				AllowUnverifiedRecipients: allowUnverifiedRecipients,
 			})
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				_ = writeJSON(out, rep)
 				return rerr
@@ -612,63 +602,4 @@ func extractAgeSecretLine(data []byte) (string, error) {
 		return h.String(), nil
 	}
 	return "", fmt.Errorf("unsupported identity type %T for keychain storage", ids[0])
-}
-
-func expandTilde(p string) string {
-	return config.ExpandPath(strings.TrimSpace(p))
-}
-
-// splitShellArgs splits a shell-quoted command string into argv tokens
-// supporting single quotes, double quotes, and backslash escapes.
-func splitShellArgs(s string) ([]string, error) {
-	var args []string
-	var cur strings.Builder
-	inToken := false
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote == '\'':
-			if c == '\'' {
-				quote = 0
-			} else {
-				cur.WriteByte(c)
-			}
-		case quote == '"':
-			if c == '"' {
-				quote = 0
-			} else if c == '\\' && i+1 < len(s) && strings.ContainsRune(`"\\$`, rune(s[i+1])) {
-				i++
-				cur.WriteByte(s[i])
-			} else {
-				cur.WriteByte(c)
-			}
-		case c == '\'' || c == '"':
-			quote = c
-			inToken = true
-		case c == '\\':
-			if i+1 >= len(s) {
-				return nil, fmt.Errorf("trailing backslash")
-			}
-			i++
-			cur.WriteByte(s[i])
-			inToken = true
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			if inToken {
-				args = append(args, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-		default:
-			cur.WriteByte(c)
-			inToken = true
-		}
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("unclosed %c quote", quote)
-	}
-	if inToken {
-		args = append(args, cur.String())
-	}
-	return args, nil
 }

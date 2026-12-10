@@ -13,9 +13,6 @@ import (
 
 func makeBundle(id, agent, nativeID, machineID, title, text string, updatedAt int64) *model.SessionBundle {
 	b := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: id,
 		Session: &model.Session{
 			ID:            id,
 			Agent:         agent,

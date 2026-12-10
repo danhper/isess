@@ -27,9 +27,6 @@ func TestShowFilteringSlicingAndBlankTurnRemoval(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC).UnixMilli()
 	b := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "antigravity:sess-abc",
 		Session: &model.Session{
 			ID:           "antigravity:sess-abc",
 			Agent:        "antigravity",
@@ -146,9 +143,6 @@ func TestListSkipsEmptyByDefault(t *testing.T) {
 	}
 	now := time.Now().UTC().UnixMilli()
 	nonEmpty := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "codex:non-empty",
 		Session: &model.Session{
 			ID:           "codex:non-empty",
 			Agent:        "codex",
@@ -162,9 +156,6 @@ func TestListSkipsEmptyByDefault(t *testing.T) {
 		Messages: []model.Message{{Seq: 1, Role: "user", Content: "hello"}},
 	}
 	empty := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "cursor:empty-tab",
 		Session: &model.Session{
 			ID:           "cursor:empty-tab",
 			Agent:        "cursor",
@@ -302,9 +293,6 @@ func TestCLIAccountFiltersAndDisplay(t *testing.T) {
 		{"claude_code:p1", "personal", "Personal blog setup", "oauth personal blog", false},
 	} {
 		b := &model.SessionBundle{
-			V:         model.BundleVersion,
-			Op:        model.OpUpsert,
-			SessionID: tc.id,
 			Session: &model.Session{
 				ID:           tc.id,
 				Agent:        "claude_code",

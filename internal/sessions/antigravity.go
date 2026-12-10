@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -193,12 +194,9 @@ func readAgySummaries(dbPath string) (map[string]AgySummary, error) {
 	return out, nil
 }
 
-func discoverAntigravity(roots []string, since time.Time, noDefaults bool) ([]Discovered, []string) {
+func discoverAntigravity(roots []string, since time.Time) ([]Discovered, []string) {
 	if len(roots) == 0 {
-		if noDefaults {
-			return nil, nil
-		}
-		roots = DefaultAntigravityRoots()
+		return nil, nil
 	}
 	roots = ExpandAntigravityRoots(roots)
 
@@ -546,4 +544,21 @@ func cleanAgyToolOutput(raw string) string {
 		break
 	}
 	return s
+}
+
+func uriToPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "file://") {
+		if u, err := url.Parse(raw); err == nil && u.Path != "" {
+			return filepath.Clean(u.Path)
+		}
+		return filepath.Clean(strings.TrimPrefix(raw, "file://"))
+	}
+	if filepath.IsAbs(raw) {
+		return filepath.Clean(raw)
+	}
+	return ""
 }

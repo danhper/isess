@@ -113,14 +113,9 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			CursorProjectsDirs: src.CursorProjectsDirs,
 			AntigravityRoots:   src.AntigravityRoots,
 			IncludeAgentRuns:   cfg.Index.IncludeAgentRuns,
-			NoDefaults:         true,
 		}
 
-		found, warnings, err := sessions.DiscoverAll(discOpts)
-		if err != nil {
-			rep.Errors = append(rep.Errors, fmt.Sprintf("discover %s: %v", src.DisplayLabel(), err))
-			continue
-		}
+		found, warnings := sessions.DiscoverAll(discOpts)
 		rep.Errors = append(rep.Errors, warnings...)
 		rep.Discovered += len(found)
 

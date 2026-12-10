@@ -94,28 +94,24 @@ func resolveAllowedVar(name, home string, getenv func(string) string) (string, b
 		}
 		return "", false
 	case "XDG_CONFIG_HOME":
-		if getenv != nil {
-			if v := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); v != "" {
-				return expandPathWithEnv(v, home, nil), true
-			}
-		}
-		if home != "" {
-			return filepath.Join(home, ".config"), true
-		}
-		return "", false
+		return resolveXDGVar("XDG_CONFIG_HOME", home, getenv, ".config")
 	case "XDG_DATA_HOME":
-		if getenv != nil {
-			if v := strings.TrimSpace(getenv("XDG_DATA_HOME")); v != "" {
-				return expandPathWithEnv(v, home, nil), true
-			}
-		}
-		if home != "" {
-			return filepath.Join(home, ".local", "share"), true
-		}
-		return "", false
+		return resolveXDGVar("XDG_DATA_HOME", home, getenv, ".local", "share")
 	default:
 		return "", false
 	}
+}
+
+func resolveXDGVar(envKey, home string, getenv func(string) string, rel ...string) (string, bool) {
+	if getenv != nil {
+		if v := strings.TrimSpace(getenv(envKey)); v != "" {
+			return expandPathWithEnv(v, home, nil), true
+		}
+	}
+	if home != "" {
+		return filepath.Join(append([]string{home}, rel...)...), true
+	}
+	return "", false
 }
 
 func isEnvIdentByte(c byte) bool {

@@ -16,10 +16,6 @@ func TestDefaultConfigPath(t *testing.T) {
 		if got := DefaultConfigPath(); got != wantCfg {
 			t.Fatalf("DefaultConfigPath() = %q, want %q", got, wantCfg)
 		}
-		wantKey := filepath.Join(home, ".config", "isess", "age.key")
-		if got := DefaultAgeKeyPath(); got != wantKey {
-			t.Fatalf("DefaultAgeKeyPath() = %q, want %q", got, wantKey)
-		}
 	})
 
 	t.Run("respects XDG_CONFIG_HOME", func(t *testing.T) {

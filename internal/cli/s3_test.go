@@ -167,9 +167,6 @@ func TestS3CLISyncEncryptionAndStatusEndToEnd(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC).UnixMilli()
 	b := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "codex:s3-cli-1",
 		Session: &model.Session{
 			ID:           "codex:s3-cli-1",
 			Agent:        "codex",

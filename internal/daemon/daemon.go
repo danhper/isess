@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -101,23 +102,10 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		syncRoot = filepath.Clean(cfg.Sync.FolderPath)
 	}
 
-	sweepInterval := cfg.SweepInterval()
-	if sweepInterval <= 0 {
-		sweepInterval = 180 * time.Second
-	}
-	syncInterval := cfg.SyncInterval()
-	if syncInterval <= 0 {
-		syncInterval = 180 * time.Second
-	}
-	debounce := cfg.DebounceDuration()
-	if debounce <= 0 {
-		debounce = 5 * time.Second
-	}
-
-	retryCooldown := 30 * time.Second
-	if syncInterval < retryCooldown {
-		retryCooldown = syncInterval
-	}
+	sweepInterval := cmp.Or(cfg.SweepInterval(), 180*time.Second)
+	syncInterval := cmp.Or(cfg.SyncInterval(), 180*time.Second)
+	debounce := cmp.Or(cfg.DebounceDuration(), 5*time.Second)
+	retryCooldown := min(30*time.Second, syncInterval)
 
 	var syncEng *isync.Engine
 	var lastSyncInitErr string
@@ -198,9 +186,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			logf("sync error: %v", err)
 			return
 		}
-		if rep.Pull.SessionsUpdated > 0 || rep.Pull.SessionsDeleted > 0 || rep.Push.SessionsPushed > 0 || len(rep.Pull.Errors) > 0 {
-			logf("sync pulled=%d deleted=%d pushed=%d compacted=%v errors=%d (%dms)",
-				rep.Pull.SessionsUpdated, rep.Pull.SessionsDeleted, rep.Push.SessionsPushed,
+		if rep.Pull.SessionsUpdated > 0 || rep.Push.SessionsPushed > 0 || len(rep.Pull.Errors) > 0 {
+			logf("sync pulled=%d pushed=%d compacted=%v errors=%d (%dms)",
+				rep.Pull.SessionsUpdated, rep.Push.SessionsPushed,
 				rep.Push.Compacted, len(rep.Pull.Errors), rep.DurationMs)
 		}
 	}

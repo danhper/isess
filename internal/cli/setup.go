@@ -18,6 +18,7 @@ import (
 	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/sessions"
 	"github.com/danhper/isess/internal/skill"
+	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
 	"github.com/danhper/isess/skills"
 	"github.com/spf13/cobra"
@@ -380,7 +381,7 @@ func parseSourceFlags(sources, localSources []string) ([]config.SourceConfig, er
 			return fmt.Errorf("invalid source %q (expected agent[/name]=path[,path...])", raw)
 		}
 		agentRaw, name, _ := strings.Cut(strings.TrimSpace(spec), "/")
-		slug, ok := config.ParseAgentSlug(agentRaw)
+		slug, ok := model.ParseAgent(agentRaw)
 		if !ok {
 			return fmt.Errorf("invalid source %q: unknown agent %q (use claude, codex, cursor, or antigravity)", raw, agentRaw)
 		}
@@ -460,14 +461,14 @@ func runSetup(ctx context.Context, cmd *cobra.Command, flags *appFlags, opts *se
 	}
 	err := runSetupWizardInner(ctx, cmd, flags, opts, deps)
 	if errors.Is(err, io.EOF) {
-		fmt.Fprintln(ensureStdout(cmd), "\nSetup canceled.")
+		fmt.Fprintln(cmd.OutOrStdout(), "\nSetup canceled.")
 		return nil
 	}
 	return err
 }
 
 func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlags, opts *setupOptions, deps setupDeps) error {
-	out := ensureStdout(cmd)
+	out := cmd.OutOrStdout()
 	var prompter *linePrompter
 	if opts.yes {
 		prompter = &linePrompter{out: out, autoAccept: true}
@@ -484,14 +485,6 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	if err != nil {
 		return err
 	}
-
-	syncPathCompleter := &pathCompleter{home: deps.homeDir}
-	sourcePathCompleter := &pathCompleter{
-		home:      deps.homeDir,
-		fileExts:  []string{".vscdb"},
-		commaList: true,
-	}
-	agentCompleter := &wordCompleter{words: []string{"claude", "codex", "cursor", "antigravity"}}
 
 	cfgPath := flags.configPath
 	if cfgPath == "" {
@@ -529,127 +522,8 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 
 	// Step 2: Cross-machine sync destination (folder or S3-compatible bucket)
-	if err := opts.applySync(&cfg); err != nil {
+	if err := setupSyncStep(&cfg, opts, prompter, deps.homeDir); err != nil {
 		return err
-	}
-	if !opts.syncGiven() {
-		currentSync := ""
-		switch cfg.Sync.Backend {
-		case "folder":
-			if cfg.Sync.FolderPath != "" {
-				currentSync = shortenHome(cfg.Sync.FolderPath, deps.homeDir)
-			}
-		case "s3":
-			if cfg.Sync.S3.Bucket != "" {
-				currentSync = "s3://" + cfg.Sync.S3.Bucket
-				if p := strings.Trim(cfg.Sync.S3.Prefix, "/"); p != "" {
-					currentSync += "/" + p
-				}
-			}
-		}
-		syncPrompt := "Sync destination (folder path, s3://bucket[/prefix], Tab completes, Enter to skip, \"none\" to disable)"
-		syncVal, err := prompter.PromptLine(syncPrompt, currentSync, syncPathCompleter)
-		if err != nil {
-			return err
-		}
-		trimmedSync := strings.TrimSpace(syncVal)
-		lowerSync := strings.ToLower(trimmedSync)
-		switch {
-		case lowerSync == "", lowerSync == "skip":
-			// Keep existing value (or disabled if none).
-		case lowerSync == "none", lowerSync == "-", lowerSync == "disable", lowerSync == "off":
-			cfg.Sync.Backend = ""
-			cfg.Sync.FolderPath = ""
-			cfg.Sync.S3 = config.S3Config{}
-		case lowerSync == "s3", strings.HasPrefix(lowerSync, "s3://"):
-			bucket, prefix := parseS3URI(trimmedSync)
-			if bucket == "" {
-				bucket = cfg.Sync.S3.Bucket
-			}
-			if bucket == "" {
-				bucket, err = prompter.PromptLine("  S3 bucket name", "", nil)
-				if err != nil {
-					return err
-				}
-				bucket = strings.TrimSpace(bucket)
-			}
-			if bucket == "" {
-				return fmt.Errorf("S3 bucket name cannot be empty")
-			}
-			if !strings.HasPrefix(lowerSync, "s3://") {
-				prefix, err = prompter.PromptLine("  S3 key prefix (optional, e.g. isess)", cfg.Sync.S3.Prefix, nil)
-				if err != nil {
-					return err
-				}
-			}
-			endpoint, err := prompter.PromptLine("  S3 endpoint URL (blank for AWS S3, e.g. https://<acct>.r2.cloudflarestorage.com)", cfg.Sync.S3.Endpoint, nil)
-			if err != nil {
-				return err
-			}
-			defaultRegion := cfg.Sync.S3.Region
-			if defaultRegion == "" {
-				epLower := strings.ToLower(endpoint)
-				if strings.Contains(epLower, "r2.cloudflarestorage.com") || strings.Contains(epLower, "tigris") {
-					defaultRegion = "auto"
-				} else {
-					defaultRegion = "us-east-1"
-				}
-			}
-			region, err := prompter.PromptLine("  S3 region", defaultRegion, nil)
-			if err != nil {
-				return err
-			}
-			profile, err := prompter.PromptLine("  AWS credentials profile (optional, blank for env/default/static keys)", cfg.Sync.S3.Profile, nil)
-			if err != nil {
-				return err
-			}
-			accessKeyID := ""
-			secretAccessKey := ""
-			secretCmd := cfg.Sync.S3.SecretAccessKeyCommand
-			if strings.TrimSpace(profile) == "" {
-				accessKeyID, err = prompter.PromptLine("  S3 access key ID (optional, blank to use env vars or ~/.aws/credentials)", cfg.Sync.S3.AccessKeyID, nil)
-				if err != nil {
-					return err
-				}
-				accessKeyID = strings.TrimSpace(accessKeyID)
-				if accessKeyID != "" {
-					secretPrompt := "  S3 secret access key (blank to keep existing or configure secret_access_key_command later)"
-					secretVal, err := prompter.PromptLine(secretPrompt, "", nil)
-					if err != nil {
-						return err
-					}
-					if strings.TrimSpace(secretVal) != "" {
-						secretAccessKey = strings.TrimSpace(secretVal)
-						secretCmd = nil
-					} else {
-						secretAccessKey = cfg.Sync.S3.SecretAccessKey
-					}
-				} else {
-					secretCmd = nil
-				}
-			} else {
-				secretCmd = nil
-			}
-
-			cfg.Sync.Backend = "s3"
-			cfg.Sync.FolderPath = ""
-			cfg.Sync.S3 = config.S3Config{
-				Bucket:                 bucket,
-				Prefix:                 strings.Trim(strings.TrimSpace(prefix), "/"),
-				Region:                 strings.TrimSpace(region),
-				Endpoint:               strings.TrimRight(strings.TrimSpace(endpoint), "/"),
-				ForcePathStyle:         cfg.Sync.S3.ForcePathStyle,
-				Profile:                strings.TrimSpace(profile),
-				AccessKeyID:            accessKeyID,
-				SecretAccessKey:        secretAccessKey,
-				SecretAccessKeyCommand: secretCmd,
-				SessionToken:           cfg.Sync.S3.SessionToken,
-			}
-		default:
-			cfg.Sync.Backend = "folder"
-			cfg.Sync.FolderPath = trimmedSync
-			cfg.Sync.S3 = config.S3Config{}
-		}
 	}
 	syncConfigured := cfg.Sync.IsConfigured()
 	if !syncConfigured && (opts.encrypt || opts.identityFile != "") {
@@ -658,262 +532,16 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 
 	// Step 2b: Optional age encryption for synced objects
 	var remotePlaintextCount int
-	var remoteRequiresAge bool
 	if syncConfigured {
-		probeSync := cfg.Sync
-		if probeSync.Backend == "folder" {
-			probeSync.FolderPath = expandHomeWith(probeSync.FolderPath, deps.homeDir)
-		}
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
-		if rawStore, rerr := isync.OpenRaw(probeCtx, probeSync); rerr == nil {
-			if insp, ierr := isync.InspectStore(probeCtx, rawStore); ierr == nil {
-				remotePlaintextCount = len(insp.PlaintextKeys)
-				remoteRequiresAge = insp.HasFormat && insp.Format.Encryption == "age"
-			}
-		}
-		probeCancel()
-
-		enableEnc := cfg.Sync.Encryption.Enabled()
-		encGiven := opts.encrypt || opts.identityFile != ""
-		if remoteRequiresAge {
-			if cfg.Sync.Backend == "folder" {
-				fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
-			} else {
-				fmt.Fprintln(out, "\nRemote sync store requires age encryption.")
-			}
-			enableEnc = true
-		} else if encGiven {
-			enableEnc = true
-		} else {
-			var err error
-			enableEnc, err = prompter.PromptYesNo("Encrypt synced sessions at rest with age?", enableEnc)
-			if err != nil {
-				return err
-			}
-		}
-
-		if enableEnc {
-			defaultKey := cfg.Sync.Encryption.IdentityFile
-			if defaultKey == "" && len(cfg.Sync.Encryption.IdentityCommand) > 0 {
-				defaultKey = "keychain"
-			}
-			if defaultKey == "" {
-				defaultKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
-			}
-			keyCompleter := &pathCompleter{home: deps.homeDir}
-			keyPrompt := "  Age/SSH private key file path (new path generates key, or \"keychain\")"
-			if remoteRequiresAge {
-				keyPrompt = "  Existing age/SSH private key file path (or \"keychain\")"
-			}
-			keyVal := opts.identityFile
-			if keyVal == "" {
-				keyVal, err = prompter.PromptLine(keyPrompt, shortenHome(defaultKey, deps.homeDir), keyCompleter)
-				if err != nil {
-					return err
-				}
-			}
-			cfg.Sync.Encryption.Method = "age"
-			if strings.EqualFold(strings.TrimSpace(keyVal), "keychain") {
-				if len(cfg.Sync.Encryption.IdentityCommand) == 0 {
-					kcCmd, kcerr := isync.DefaultKeychainCommandForOS(deps.goos)
-					if kcerr != nil {
-						return kcerr
-					}
-					cfg.Sync.Encryption.IdentityCommand = kcCmd
-				}
-				cfg.Sync.Encryption.IdentityFile = ""
-				fmt.Fprintf(out, "  Configured keychain identity_command: %s\n", strings.Join(cfg.Sync.Encryption.IdentityCommand, " "))
-				fmt.Fprintln(out, "  (Run `isess encryption init --keychain` to generate/import a key into your OS keychain if not already stored.)")
-			} else {
-				expandedKey := expandHomeWith(strings.TrimSpace(keyVal), deps.homeDir)
-				if expandedKey == "" {
-					expandedKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
-				}
-				if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" && config.PathWithinDir(expandedKey, expandHomeWith(cfg.Sync.FolderPath, deps.homeDir)) {
-					return fmt.Errorf("identity file %s must not be inside sync folder %s", expandedKey, cfg.Sync.FolderPath)
-				}
-				cfg.Sync.Encryption.IdentityFile = expandedKey
-				cfg.Sync.Encryption.IdentityCommand = nil
-				if _, statErr := os.Stat(expandedKey); os.IsNotExist(statErr) {
-					if !remoteRequiresAge {
-						id, gerr := isync.GenerateIdentityFile(expandedKey, false)
-						if gerr != nil {
-							return gerr
-						}
-						fmt.Fprintf(out, "  Generated new age key: %s (0600)\n", shortenHome(expandedKey, deps.homeDir))
-						fmt.Fprintf(out, "  Public key:            %s\n", id.Recipient().String())
-						fmt.Fprintln(out, "  Copy this key file securely to your other computers (never place it in the sync folder).")
-					} else if prompter.autoAccept {
-						return fmt.Errorf("the sync store is age-encrypted but key %s does not exist: import the existing key first (e.g. `isess encryption export | ssh <this-host> 'isess encryption init --import-stdin'`), or pass --identity-file", shortenHome(expandedKey, deps.homeDir))
-					} else {
-						fmt.Fprintf(out, "  Note: %s does not exist yet — copy your existing age key there before running `isess sync`.\n", shortenHome(expandedKey, deps.homeDir))
-					}
-				}
-			}
-		} else if !remoteRequiresAge {
-			cfg.Sync.Encryption = config.EncryptionConfig{}
-		}
-	}
-
-	// Step 3: Agent sources ([[index.sources]])
-	detected := detectAllAgentCandidates(deps.homeDir, deps.getenv, deps.goos)
-	candidates := candidatePathsByAgent(detected)
-
-	fmt.Fprintln(out)
-	configureSources := true
-	if len(flagSources) > 0 {
-		cfg.Index.Sources = flagSources
-		configureSources = false
-		fmt.Fprintln(out, "Agent sources (from flags):")
-		printSourceList(out, cfg.Index.Sources, deps.homeDir)
-	} else if len(cfg.Index.Sources) > 0 {
-		fmt.Fprintln(out, "Currently configured [[index.sources]]:")
-		printSourceList(out, cfg.Index.Sources, deps.homeDir)
-		var err error
-		configureSources, err = prompter.PromptYesNo("Reconfigure agent sources?", false)
+		remotePlaintextCount, err = setupEncryptionStep(ctx, out, &cfg, cfgPath, opts, prompter, deps)
 		if err != nil {
 			return err
 		}
 	}
 
-	if configureSources {
-		var newSources []config.SourceConfig
-
-		// Index existing sources by canonical path so re-running setup preserves
-		// previously chosen account names and sync flags as defaults.
-		existingByPath := make(map[string]config.SourceConfig)
-		for _, sc := range cfg.Index.Sources {
-			for _, p := range sc.AllPaths() {
-				existingByPath[filepath.Clean(expandHomeWith(p, deps.homeDir))] = sc
-			}
-		}
-
-		// Count detected candidates per agent to know when to suggest names (e.g. work/personal).
-		candCountByAgent := make(map[string]int)
-		candDirsByAgent := make(map[string][]string)
-		for _, dc := range detected {
-			candCountByAgent[dc.Agent]++
-			if len(dc.Paths) > 0 {
-				candDirsByAgent[dc.Agent] = append(candDirsByAgent[dc.Agent], dc.Paths[0])
-			}
-		}
-
-		if len(detected) > 0 {
-			fmt.Fprintln(out, "Detected local agents (only selected sources will be indexed):")
-			for _, dc := range detected {
-				fmt.Fprintf(out, "  - %-12s %s\n", dc.Agent, formatShortPaths(dc.Paths, deps.homeDir))
-			}
-			fmt.Fprintln(out)
-
-			for _, dc := range detected {
-				displayPaths := formatShortPaths(dc.Paths, deps.homeDir)
-				include, err := prompter.PromptYesNo(fmt.Sprintf("Include %s (%s)?", dc.Agent, displayPaths), true)
-				if err != nil {
-					return err
-				}
-				if !include {
-					continue
-				}
-
-				suggestedName := ""
-				defaultSync := true
-				if prev, ok := matchExistingSource(dc.Paths, existingByPath, deps.homeDir); ok {
-					suggestedName = prev.Name
-					defaultSync = prev.SyncEnabled()
-				} else if candCountByAgent[dc.Agent] > 1 && len(dc.Paths) > 0 {
-					suggestedName = suggestAccountName(dc.Agent, dc.Paths[0], candDirsByAgent[dc.Agent])
-				}
-
-				namePrompt := fmt.Sprintf("  Account name for %s (%s) (optional)", dc.Agent, displayPaths)
-				name, err := prompter.PromptLine(namePrompt, suggestedName, nil)
-				if err != nil {
-					return err
-				}
-				sc := config.SourceConfig{
-					Agent: dc.Agent,
-					Name:  name,
-					Paths: dc.Paths,
-				}
-				if syncConfigured {
-					label := dc.Agent
-					if name != "" {
-						label += "/" + name
-					}
-					syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
-					if err != nil {
-						return err
-					}
-					if !syncIt {
-						f := false
-						sc.Sync = &f
-					}
-				}
-				newSources = append(newSources, sc)
-			}
-		} else {
-			fmt.Fprintln(out, "No local agent directories detected automatically.")
-		}
-
-		// Allow adding additional agent directories manually.
-		defaultAgent := "claude"
-		for !prompter.autoAccept {
-			addPrompt := "Add another agent source directory?"
-			if len(newSources) == 0 {
-				addPrompt = "Add an agent source directory?"
-			}
-			addMore, err := prompter.PromptYesNo(addPrompt, len(newSources) == 0)
-			if err != nil {
-				return err
-			}
-			if !addMore {
-				break
-			}
-			agRaw, err := prompter.PromptLine("  Agent (claude, codex, cursor, antigravity)", defaultAgent, agentCompleter)
-			if err != nil {
-				return err
-			}
-			slug, ok := config.ParseAgentSlug(agRaw)
-			if !ok {
-				fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
-				continue
-			}
-			agKey := model.ConfigAgentKey(slug)
-			defaultAgent = agKey
-			defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
-			rawPaths, err := prompter.PromptLine(fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath, sourcePathCompleter)
-			if err != nil {
-				return err
-			}
-			parsedPaths := splitCommaPaths(rawPaths)
-			if len(parsedPaths) == 0 {
-				fmt.Fprintln(out, "  Skipped (empty path).")
-				continue
-			}
-			name, err := prompter.PromptLine("  Account name (e.g. work, personal)", suggestAccountName(agKey, parsedPaths[0], nil), nil)
-			if err != nil {
-				return err
-			}
-			sc := config.SourceConfig{
-				Agent: agKey,
-				Name:  name,
-				Paths: parsedPaths,
-			}
-			if syncConfigured {
-				syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
-				if err != nil {
-					return err
-				}
-				if !syncIt {
-					f := false
-					sc.Sync = &f
-				}
-			}
-			newSources = append(newSources, sc)
-		}
-
-		if len(newSources) > 0 {
-			cfg.Index.Sources = newSources
-		}
+	// Step 3: Agent sources ([[index.sources]])
+	if err := setupSourcesStep(out, &cfg, flagSources, syncConfigured, prompter, deps); err != nil {
+		return err
 	}
 
 	// Step 4: Save config.toml
@@ -945,123 +573,549 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 	}
 
 	// Step 5: Install Agent Skill (SKILL.md)
-	fmt.Fprintln(out)
-	installSkill := false
-	if !opts.skipSkill {
-		installSkill, err = prompter.PromptYesNo("Install/update the isess agent skill (SKILL.md)?", true)
-		if err != nil {
-			return err
-		}
-	}
-	if installSkill {
-		mgr := &skill.Manager{
-			HomeDir: deps.homeDir,
-			Getenv:  deps.getenv,
-			GOOS:    deps.goos,
-			Content: skills.SkillMD,
-			Sources: cfg.Index.Sources,
-		}
-		targets := mgr.Targets()
-		statuses := mgr.Status()
-		var defaultIdx []int
-		for i, st := range statuses {
-			if st.Detected {
-				defaultIdx = append(defaultIdx, i)
-			}
-		}
-		picked, canceled, err := promptSkillSelectionFunc(
-			out,
-			func(p string) (string, error) { return prompter.ReadLine(p, nil) },
-			mgr, targets, statuses, defaultIdx,
-			"Select agents/accounts to install the `isess` skill for:",
-			"detected",
-		)
-		if err != nil {
-			return err
-		}
-		if !canceled && len(picked) > 0 {
-			results, err := mgr.Install(picked)
-			if err != nil {
-				return err
-			}
-			if err := printSkillActionResults(out, results); err != nil {
-				return err
-			}
-		}
+	if err := setupSkillStep(out, cfg, opts, prompter, deps); err != nil {
+		return err
 	}
 
 	// Step 6: Initial index (and sync if configured)
-	fmt.Fprintln(out)
-	doIndex := false
-	if !opts.skipIndex {
-		doIndex, err = prompter.PromptYesNo("Index local sessions now?", true)
-		if err != nil {
-			return err
-		}
-	}
-	if doIndex {
-		lk, err := acquireWriteLock(cfg)
-		if err != nil {
-			return err
-		}
-		st, err := flags.openStore(cfg)
-		if err != nil {
-			lk.Release()
-			return err
-		}
-		rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
-		if err != nil {
-			st.Close()
-			lk.Release()
-			return err
-		}
-		fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
-			rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
-
-		if cfg.Sync.IsConfigured() {
-			if cfg.Sync.Encryption.Enabled() && remotePlaintextCount > 0 {
-				doMigrate, merr := prompter.PromptYesNo(
-					fmt.Sprintf("Encrypt %d existing plaintext sync object(s) in remote store now?", remotePlaintextCount), true)
-				if merr != nil {
-					st.Close()
-					lk.Release()
-					return merr
-				}
-				if doMigrate {
-					if rawStore, rerr := isync.OpenRaw(ctx, cfg.Sync); rerr != nil {
-						fmt.Fprintf(out, "  migration skipped: %v\n", rerr)
-					} else if ks, kerr := isync.LoadKeySet(ctx, cfg.Sync.Encryption); kerr != nil {
-						fmt.Fprintf(out, "  migration skipped: %v\n", kerr)
-					} else if mrep, mmerr := isync.Migrate(ctx, rawStore, ks, isync.MigrateOptions{}); mmerr != nil {
-						fmt.Fprintf(out, "  migration error: %v\n", mmerr)
-					} else {
-						fmt.Fprintf(out, "Migrated %d plaintext object(s) to age encryption.\n", mrep.ObjectsMigrated)
-					}
-				}
-			}
-			doSync, serr := prompter.PromptYesNo("Run initial sync now?", true)
-			if serr != nil {
-				st.Close()
-				lk.Release()
-				return serr
-			}
-			if doSync {
-				eng, eerr := newSyncEngine(ctx, cfg, st)
-				if eerr != nil {
-					fmt.Fprintf(out, "  sync skipped: %v\n", eerr)
-				} else if srep, sserr := eng.Sync(ctx); sserr != nil {
-					fmt.Fprintf(out, "  sync error: %v\n", sserr)
-				} else {
-					fmt.Fprintf(out, "Synced: pulled=%d pushed=%d (%dms)\n",
-						srep.Pull.SessionsUpdated, srep.Push.SessionsPushed, srep.DurationMs)
-				}
-			}
-		}
-		st.Close()
-		lk.Release()
+	if err := setupInitialIndexStep(ctx, out, cfg, remotePlaintextCount, opts, prompter); err != nil {
+		return err
 	}
 
 	// Step 7: Background service
+	if err := setupServiceStep(out, cfg, flags.configPath, opts, prompter, deps); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(out, "\nSetup complete! Try `isess status`, `isess list`, or `isess search <query>`.")
+	return nil
+}
+
+func setupSyncStep(cfg *config.Config, opts *setupOptions, prompter *linePrompter, home string) error {
+	if err := opts.applySync(cfg); err != nil {
+		return err
+	}
+	if opts.syncGiven() {
+		return nil
+	}
+	currentSync := ""
+	switch cfg.Sync.Backend {
+	case "folder":
+		if cfg.Sync.FolderPath != "" {
+			currentSync = config.ContractHomeWith(cfg.Sync.FolderPath, home)
+		}
+	case "s3":
+		if cfg.Sync.S3.Bucket != "" {
+			currentSync = "s3://" + cfg.Sync.S3.Bucket
+			if p := strings.Trim(cfg.Sync.S3.Prefix, "/"); p != "" {
+				currentSync += "/" + p
+			}
+		}
+	}
+	syncVal, err := prompter.PromptLine(
+		`Sync destination (folder path, s3://bucket[/prefix], Tab completes, Enter to skip, "none" to disable)`,
+		currentSync,
+		&pathCompleter{home: home},
+	)
+	if err != nil {
+		return err
+	}
+	trimmedSync := strings.TrimSpace(syncVal)
+	lowerSync := strings.ToLower(trimmedSync)
+	switch {
+	case lowerSync == "", lowerSync == "skip":
+		return nil
+	case lowerSync == "none", lowerSync == "-", lowerSync == "disable", lowerSync == "off":
+		cfg.Sync.Backend = ""
+		cfg.Sync.FolderPath = ""
+		cfg.Sync.S3 = config.S3Config{}
+		return nil
+	case lowerSync == "s3", strings.HasPrefix(lowerSync, "s3://"):
+		return promptS3SyncConfig(cfg, trimmedSync, strings.HasPrefix(lowerSync, "s3://"), prompter)
+	default:
+		cfg.Sync.Backend = "folder"
+		cfg.Sync.FolderPath = trimmedSync
+		cfg.Sync.S3 = config.S3Config{}
+		return nil
+	}
+}
+
+func promptS3SyncConfig(cfg *config.Config, rawURI string, hadURI bool, prompter *linePrompter) error {
+	bucket, prefix := parseS3URI(rawURI)
+	if bucket == "" {
+		bucket = cfg.Sync.S3.Bucket
+	}
+	var err error
+	if bucket == "" {
+		if bucket, err = prompter.PromptLine("  S3 bucket name", "", nil); err != nil {
+			return err
+		}
+		bucket = strings.TrimSpace(bucket)
+	}
+	if bucket == "" {
+		return fmt.Errorf("S3 bucket name cannot be empty")
+	}
+	if !hadURI {
+		if prefix, err = prompter.PromptLine("  S3 key prefix (optional, e.g. isess)", cfg.Sync.S3.Prefix, nil); err != nil {
+			return err
+		}
+	}
+	endpoint, err := prompter.PromptLine("  S3 endpoint URL (blank for AWS S3, e.g. https://<acct>.r2.cloudflarestorage.com)", cfg.Sync.S3.Endpoint, nil)
+	if err != nil {
+		return err
+	}
+	defaultRegion := cfg.Sync.S3.Region
+	if defaultRegion == "" {
+		epLower := strings.ToLower(endpoint)
+		if strings.Contains(epLower, "r2.cloudflarestorage.com") || strings.Contains(epLower, "tigris") {
+			defaultRegion = "auto"
+		} else {
+			defaultRegion = "us-east-1"
+		}
+	}
+	region, err := prompter.PromptLine("  S3 region", defaultRegion, nil)
+	if err != nil {
+		return err
+	}
+	profile, err := prompter.PromptLine("  AWS credentials profile (optional, blank for env/default/static keys)", cfg.Sync.S3.Profile, nil)
+	if err != nil {
+		return err
+	}
+
+	var accessKeyID, secretAccessKey string
+	var secretCmd []string
+	if strings.TrimSpace(profile) == "" {
+		accessKeyID, err = prompter.PromptLine("  S3 access key ID (optional, blank to use env vars or ~/.aws/credentials)", cfg.Sync.S3.AccessKeyID, nil)
+		if err != nil {
+			return err
+		}
+		accessKeyID = strings.TrimSpace(accessKeyID)
+		if accessKeyID != "" {
+			secretVal, err := prompter.PromptLine("  S3 secret access key (blank to keep existing or configure secret_access_key_command later)", "", nil)
+			if err != nil {
+				return err
+			}
+			if s := strings.TrimSpace(secretVal); s != "" {
+				secretAccessKey = s
+			} else {
+				secretAccessKey = cfg.Sync.S3.SecretAccessKey
+				secretCmd = cfg.Sync.S3.SecretAccessKeyCommand
+			}
+		}
+	}
+
+	cfg.Sync.Backend = "s3"
+	cfg.Sync.FolderPath = ""
+	cfg.Sync.S3 = config.S3Config{
+		Bucket:                 bucket,
+		Prefix:                 strings.Trim(strings.TrimSpace(prefix), "/"),
+		Region:                 strings.TrimSpace(region),
+		Endpoint:               strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+		ForcePathStyle:         cfg.Sync.S3.ForcePathStyle,
+		Profile:                strings.TrimSpace(profile),
+		AccessKeyID:            accessKeyID,
+		SecretAccessKey:        secretAccessKey,
+		SecretAccessKeyCommand: secretCmd,
+		SessionToken:           cfg.Sync.S3.SessionToken,
+	}
+	return nil
+}
+
+func setupEncryptionStep(
+	ctx context.Context,
+	out io.Writer,
+	cfg *config.Config,
+	cfgPath string,
+	opts *setupOptions,
+	prompter *linePrompter,
+	deps setupDeps,
+) (int, error) {
+	var remotePlaintextCount int
+	var remoteRequiresAge bool
+
+	probeSync := cfg.Sync
+	if probeSync.Backend == "folder" {
+		probeSync.FolderPath = config.ExpandPathWith(strings.TrimSpace(probeSync.FolderPath), deps.homeDir)
+	}
+	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+	if rawStore, err := isync.OpenRaw(probeCtx, probeSync); err == nil {
+		if insp, err := isync.InspectStore(probeCtx, rawStore); err == nil {
+			remotePlaintextCount = len(insp.PlaintextKeys)
+			remoteRequiresAge = insp.HasFormat && insp.Format.Encryption == "age"
+		}
+	}
+	probeCancel()
+
+	enableEnc := cfg.Sync.Encryption.Enabled()
+	switch {
+	case remoteRequiresAge:
+		if cfg.Sync.Backend == "folder" {
+			fmt.Fprintln(out, "\nRemote sync folder requires age encryption.")
+		} else {
+			fmt.Fprintln(out, "\nRemote sync store requires age encryption.")
+		}
+		enableEnc = true
+	case opts.encrypt || opts.identityFile != "":
+		enableEnc = true
+	default:
+		var err error
+		if enableEnc, err = prompter.PromptYesNo("Encrypt synced sessions at rest with age?", enableEnc); err != nil {
+			return 0, err
+		}
+	}
+
+	if !enableEnc {
+		cfg.Sync.Encryption = config.EncryptionConfig{}
+		return remotePlaintextCount, nil
+	}
+
+	defaultKey := cfg.Sync.Encryption.IdentityFile
+	if defaultKey == "" && len(cfg.Sync.Encryption.IdentityCommand) > 0 {
+		defaultKey = "keychain"
+	}
+	if defaultKey == "" {
+		defaultKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
+	}
+	keyPrompt := `  Age/SSH private key file path (new path generates key, or "keychain")`
+	if remoteRequiresAge {
+		keyPrompt = `  Existing age/SSH private key file path (or "keychain")`
+	}
+	keyVal := opts.identityFile
+	if keyVal == "" {
+		var err error
+		keyVal, err = prompter.PromptLine(keyPrompt, config.ContractHomeWith(defaultKey, deps.homeDir), &pathCompleter{home: deps.homeDir})
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	cfg.Sync.Encryption.Method = "age"
+	if strings.EqualFold(strings.TrimSpace(keyVal), "keychain") {
+		if len(cfg.Sync.Encryption.IdentityCommand) == 0 {
+			kcCmd, err := isync.DefaultKeychainCommandForOS(deps.goos)
+			if err != nil {
+				return 0, err
+			}
+			cfg.Sync.Encryption.IdentityCommand = kcCmd
+		}
+		cfg.Sync.Encryption.IdentityFile = ""
+		fmt.Fprintf(out, "  Configured keychain identity_command: %s\n", strings.Join(cfg.Sync.Encryption.IdentityCommand, " "))
+		fmt.Fprintln(out, "  (Run `isess encryption init --keychain` to generate/import a key into your OS keychain if not already stored.)")
+		return remotePlaintextCount, nil
+	}
+
+	expandedKey := config.ExpandPathWith(strings.TrimSpace(keyVal), deps.homeDir)
+	if expandedKey == "" {
+		expandedKey = filepath.Join(filepath.Dir(cfgPath), "age.key")
+	}
+	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" &&
+		config.PathWithinDir(expandedKey, config.ExpandPathWith(strings.TrimSpace(cfg.Sync.FolderPath), deps.homeDir)) {
+		return 0, fmt.Errorf("identity file %s must not be inside sync folder %s", expandedKey, cfg.Sync.FolderPath)
+	}
+	cfg.Sync.Encryption.IdentityFile = expandedKey
+	cfg.Sync.Encryption.IdentityCommand = nil
+	if _, err := os.Stat(expandedKey); os.IsNotExist(err) {
+		shortKey := config.ContractHomeWith(expandedKey, deps.homeDir)
+		switch {
+		case !remoteRequiresAge:
+			id, err := isync.GenerateIdentityFile(expandedKey, false)
+			if err != nil {
+				return 0, err
+			}
+			fmt.Fprintf(out, "  Generated new age key: %s (0600)\n", shortKey)
+			fmt.Fprintf(out, "  Public key:            %s\n", id.Recipient().String())
+			fmt.Fprintln(out, "  Copy this key file securely to your other computers (never place it in the sync folder).")
+		case prompter.autoAccept:
+			return 0, fmt.Errorf("the sync store is age-encrypted but key %s does not exist: import the existing key first (e.g. `isess encryption export | ssh <this-host> 'isess encryption init --import-stdin'`), or pass --identity-file", shortKey)
+		default:
+			fmt.Fprintf(out, "  Note: %s does not exist yet — copy your existing age key there before running `isess sync`.\n", shortKey)
+		}
+	}
+	return remotePlaintextCount, nil
+}
+
+func setupSourcesStep(
+	out io.Writer,
+	cfg *config.Config,
+	flagSources []config.SourceConfig,
+	syncConfigured bool,
+	prompter *linePrompter,
+	deps setupDeps,
+) error {
+	detected := detectAllAgentCandidates(deps.homeDir, deps.getenv, deps.goos)
+	candidates := make(map[string][]string)
+	for _, dc := range detected {
+		candidates[dc.Agent] = append(candidates[dc.Agent], dc.Paths...)
+	}
+
+	fmt.Fprintln(out)
+	if len(flagSources) > 0 {
+		cfg.Index.Sources = flagSources
+		fmt.Fprintln(out, "Agent sources (from flags):")
+		printSourceList(out, cfg.Index.Sources, deps.homeDir)
+		return nil
+	}
+	if len(cfg.Index.Sources) > 0 {
+		fmt.Fprintln(out, "Currently configured [[index.sources]]:")
+		printSourceList(out, cfg.Index.Sources, deps.homeDir)
+		reconfigure, err := prompter.PromptYesNo("Reconfigure agent sources?", false)
+		if err != nil || !reconfigure {
+			return err
+		}
+	}
+
+	var newSources []config.SourceConfig
+	existingByPath := make(map[string]config.SourceConfig)
+	for _, sc := range cfg.Index.Sources {
+		for _, p := range sc.AllPaths() {
+			existingByPath[filepath.Clean(config.ExpandPathWith(p, deps.homeDir))] = sc
+		}
+	}
+
+	candCountByAgent := make(map[string]int)
+	candDirsByAgent := make(map[string][]string)
+	for _, dc := range detected {
+		candCountByAgent[dc.Agent]++
+		if len(dc.Paths) > 0 {
+			candDirsByAgent[dc.Agent] = append(candDirsByAgent[dc.Agent], dc.Paths[0])
+		}
+	}
+
+	if len(detected) > 0 {
+		fmt.Fprintln(out, "Detected local agents (only selected sources will be indexed):")
+		for _, dc := range detected {
+			fmt.Fprintf(out, "  - %-12s %s\n", dc.Agent, formatShortPaths(dc.Paths, deps.homeDir))
+		}
+		fmt.Fprintln(out)
+
+		for _, dc := range detected {
+			displayPaths := formatShortPaths(dc.Paths, deps.homeDir)
+			include, err := prompter.PromptYesNo(fmt.Sprintf("Include %s (%s)?", dc.Agent, displayPaths), true)
+			if err != nil {
+				return err
+			}
+			if !include {
+				continue
+			}
+
+			suggestedName := ""
+			defaultSync := true
+			if prev, ok := matchExistingSource(dc.Paths, existingByPath, deps.homeDir); ok {
+				suggestedName = prev.Name
+				defaultSync = prev.SyncEnabled()
+			} else if candCountByAgent[dc.Agent] > 1 && len(dc.Paths) > 0 {
+				suggestedName = suggestAccountName(dc.Agent, dc.Paths[0], candDirsByAgent[dc.Agent])
+			}
+
+			name, err := prompter.PromptLine(fmt.Sprintf("  Account name for %s (%s) (optional)", dc.Agent, displayPaths), suggestedName, nil)
+			if err != nil {
+				return err
+			}
+			sc := config.SourceConfig{Agent: dc.Agent, Name: name, Paths: dc.Paths}
+			if syncConfigured {
+				label := dc.Agent
+				if name != "" {
+					label += "/" + name
+				}
+				syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
+				if err != nil {
+					return err
+				}
+				if !syncIt {
+					f := false
+					sc.Sync = &f
+				}
+			}
+			newSources = append(newSources, sc)
+		}
+	} else {
+		fmt.Fprintln(out, "No local agent directories detected automatically.")
+	}
+
+	sourcePathCompleter := &pathCompleter{home: deps.homeDir, fileExts: []string{".vscdb"}, commaList: true}
+	agentCompleter := &wordCompleter{words: []string{"claude", "codex", "cursor", "antigravity"}}
+	defaultAgent := "claude"
+	for !prompter.autoAccept {
+		addPrompt := "Add another agent source directory?"
+		if len(newSources) == 0 {
+			addPrompt = "Add an agent source directory?"
+		}
+		addMore, err := prompter.PromptYesNo(addPrompt, len(newSources) == 0)
+		if err != nil {
+			return err
+		}
+		if !addMore {
+			break
+		}
+		agRaw, err := prompter.PromptLine("  Agent (claude, codex, cursor, antigravity)", defaultAgent, agentCompleter)
+		if err != nil {
+			return err
+		}
+		slug, ok := model.ParseAgent(agRaw)
+		if !ok {
+			fmt.Fprintf(out, "  Unknown agent %q (use claude, codex, cursor, or antigravity).\n", agRaw)
+			continue
+		}
+		agKey := model.ConfigAgentKey(slug)
+		defaultAgent = agKey
+		defPath, examplePath := defaultPathAndExample(slug, candidates[agKey], newSources, deps.homeDir)
+		rawPaths, err := prompter.PromptLine(fmt.Sprintf("  Directory path(s), comma-separated (e.g. %s)", examplePath), defPath, sourcePathCompleter)
+		if err != nil {
+			return err
+		}
+		parsedPaths := splitCommaPaths(rawPaths)
+		if len(parsedPaths) == 0 {
+			fmt.Fprintln(out, "  Skipped (empty path).")
+			continue
+		}
+		name, err := prompter.PromptLine("  Account name (e.g. work, personal)", suggestAccountName(agKey, parsedPaths[0], nil), nil)
+		if err != nil {
+			return err
+		}
+		sc := config.SourceConfig{Agent: agKey, Name: name, Paths: parsedPaths}
+		if syncConfigured {
+			syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
+			if err != nil {
+				return err
+			}
+			if !syncIt {
+				f := false
+				sc.Sync = &f
+			}
+		}
+		newSources = append(newSources, sc)
+	}
+
+	if len(newSources) > 0 {
+		cfg.Index.Sources = newSources
+	}
+	return nil
+}
+
+func setupSkillStep(out io.Writer, cfg config.Config, opts *setupOptions, prompter *linePrompter, deps setupDeps) error {
+	fmt.Fprintln(out)
+	if opts.skipSkill {
+		return nil
+	}
+	installSkill, err := prompter.PromptYesNo("Install/update the isess agent skill (SKILL.md)?", true)
+	if err != nil || !installSkill {
+		return err
+	}
+	mgr := &skill.Manager{
+		HomeDir: deps.homeDir,
+		Getenv:  deps.getenv,
+		GOOS:    deps.goos,
+		Content: skills.SkillMD,
+		Sources: cfg.Index.Sources,
+	}
+	targets := mgr.Targets()
+	statuses := mgr.Status()
+	var defaultIdx []int
+	for i, st := range statuses {
+		if st.Detected {
+			defaultIdx = append(defaultIdx, i)
+		}
+	}
+	picked, canceled, err := promptSkillSelectionFunc(
+		out,
+		func(p string) (string, error) { return prompter.ReadLine(p, nil) },
+		mgr, targets, statuses, defaultIdx,
+		"Select agents/accounts to install the `isess` skill for:",
+		"detected",
+	)
+	if err != nil || canceled || len(picked) == 0 {
+		return err
+	}
+	results, err := mgr.Install(picked)
+	if err != nil {
+		return err
+	}
+	return printSkillActionResults(out, results)
+}
+
+func setupInitialIndexStep(
+	ctx context.Context,
+	out io.Writer,
+	cfg config.Config,
+	remotePlaintextCount int,
+	opts *setupOptions,
+	prompter *linePrompter,
+) error {
+	fmt.Fprintln(out)
+	if opts.skipIndex {
+		return nil
+	}
+	doIndex, err := prompter.PromptYesNo("Index local sessions now?", true)
+	if err != nil || !doIndex {
+		return err
+	}
+
+	lk, err := acquireWriteLock(cfg)
+	if err != nil {
+		return err
+	}
+	defer lk.Release()
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Indexed %d sessions (discovered=%d skipped=%d errors=%d) in %dms\n",
+		rep.Indexed, rep.Discovered, rep.Skipped, len(rep.Errors), rep.DurationMs)
+
+	if !cfg.Sync.IsConfigured() {
+		return nil
+	}
+	if cfg.Sync.Encryption.Enabled() && remotePlaintextCount > 0 {
+		doMigrate, err := prompter.PromptYesNo(
+			fmt.Sprintf("Encrypt %d existing plaintext sync object(s) in remote store now?", remotePlaintextCount), true)
+		if err != nil {
+			return err
+		}
+		if doMigrate {
+			if rawStore, err := isync.OpenRaw(ctx, cfg.Sync); err != nil {
+				fmt.Fprintf(out, "  migration skipped: %v\n", err)
+			} else if ks, err := isync.LoadKeySet(ctx, cfg.Sync.Encryption); err != nil {
+				fmt.Fprintf(out, "  migration skipped: %v\n", err)
+			} else if mrep, err := isync.Migrate(ctx, rawStore, ks, isync.MigrateOptions{}); err != nil {
+				fmt.Fprintf(out, "  migration error: %v\n", err)
+			} else {
+				fmt.Fprintf(out, "Migrated %d plaintext object(s) to age encryption.\n", mrep.ObjectsMigrated)
+			}
+		}
+	}
+	doSync, err := prompter.PromptYesNo("Run initial sync now?", true)
+	if err != nil || !doSync {
+		return err
+	}
+	if eng, err := isync.NewEngineFromConfig(ctx, cfg, st); err != nil {
+		fmt.Fprintf(out, "  sync skipped: %v\n", err)
+	} else if srep, err := eng.Sync(ctx); err != nil {
+		fmt.Fprintf(out, "  sync error: %v\n", err)
+	} else {
+		fmt.Fprintf(out, "Synced: pulled=%d pushed=%d (%dms)\n",
+			srep.Pull.SessionsUpdated, srep.Push.SessionsPushed, srep.DurationMs)
+	}
+	return nil
+}
+
+func setupServiceStep(
+	out io.Writer,
+	cfg config.Config,
+	configPath string,
+	opts *setupOptions,
+	prompter *linePrompter,
+	deps setupDeps,
+) error {
+	if opts.skipService {
+		return nil
+	}
 	svcLabel := "Install and start the background auto-indexer service (launchd/systemd)?"
 	if deps.serviceStatus != nil {
 		if st, err := deps.serviceStatus(); err == nil {
@@ -1071,25 +1125,18 @@ func runSetupWizardInner(ctx context.Context, cmd *cobra.Command, flags *appFlag
 			}
 		}
 	}
-	doService := false
-	if !opts.skipService {
-		fmt.Fprintln(out)
-		doService, err = prompter.PromptYesNo(svcLabel, true)
-		if err != nil {
-			return err
-		}
+	fmt.Fprintln(out)
+	doService, err := prompter.PromptYesNo(svcLabel, true)
+	if err != nil || !doService || deps.installService == nil {
+		return err
 	}
-	if doService && deps.installService != nil {
-		svcPath, err := deps.installService("", flags.configPath, filepath.Dir(cfg.DBPath))
-		if err != nil {
-			fmt.Fprintf(out, "Warning: could not install background service: %v\n", err)
-			fmt.Fprintln(out, "You can retry later with `isess service install` or run `isess daemon` manually.")
-		} else {
-			fmt.Fprintf(out, "Installed and started service: %s\n", svcPath)
-		}
+	svcPath, err := deps.installService("", configPath, filepath.Dir(cfg.DBPath))
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not install background service: %v\n", err)
+		fmt.Fprintln(out, "You can retry later with `isess service install` or run `isess daemon` manually.")
+	} else {
+		fmt.Fprintf(out, "Installed and started service: %s\n", svcPath)
 	}
-
-	fmt.Fprintln(out, "\nSetup complete! Try `isess status`, `isess list`, or `isess search <query>`.")
 	return nil
 }
 
@@ -1121,29 +1168,13 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 	var claudeDirs, codexDirs, extraCursorDirs, agyDirs []string
 	var primaryCursorPaths []string
 
-	addUniqueDir := func(dst *[]string, p string) {
+	addUniquePath := func(dst *[]string, p string, wantDir bool) {
 		if p == "" {
 			return
 		}
 		c := filepath.Clean(p)
 		info, err := os.Stat(c)
-		if err != nil || !info.IsDir() {
-			return
-		}
-		for _, prev := range *dst {
-			if prev == c {
-				return
-			}
-		}
-		*dst = append(*dst, c)
-	}
-	addUniqueFile := func(dst *[]string, p string) {
-		if p == "" {
-			return
-		}
-		c := filepath.Clean(p)
-		info, err := os.Stat(c)
-		if err != nil || info.IsDir() {
+		if err != nil || info.IsDir() != wantDir {
 			return
 		}
 		for _, prev := range *dst {
@@ -1175,25 +1206,25 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 		full := filepath.Join(home, name)
 		switch {
 		case name == ".claude" || strings.HasPrefix(name, ".claude.") || strings.HasPrefix(name, ".claude-"):
-			addUniqueDir(&claudeDirs, full)
+			addUniquePath(&claudeDirs, full, true)
 		case name == ".codex" || strings.HasPrefix(name, ".codex.") || strings.HasPrefix(name, ".codex-"):
-			addUniqueDir(&codexDirs, full)
+			addUniquePath(&codexDirs, full, true)
 		case name == ".cursor":
-			addUniqueDir(&primaryCursorPaths, full)
+			addUniquePath(&primaryCursorPaths, full, true)
 		case strings.HasPrefix(name, ".cursor.") || strings.HasPrefix(name, ".cursor-"):
 			// Avoid unrelated dirs like ~/.cursor-server unless they look like a Cursor profile.
 			if dirExists(filepath.Join(full, "projects")) || dirExists(filepath.Join(full, "skills")) {
-				addUniqueDir(&extraCursorDirs, full)
+				addUniquePath(&extraCursorDirs, full, true)
 			}
 		}
 	}
 
 	if getenv != nil {
 		if env := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR")); env != "" {
-			addUniqueDir(&claudeDirs, expandHomeWith(env, home))
+			addUniquePath(&claudeDirs, config.ExpandPathWith(env, home), true)
 		}
 		if env := strings.TrimSpace(getenv("CODEX_HOME")); env != "" {
-			addUniqueDir(&codexDirs, expandHomeWith(env, home))
+			addUniquePath(&codexDirs, config.ExpandPathWith(env, home), true)
 		}
 	}
 
@@ -1204,15 +1235,15 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 	} else {
 		cursorIDEStore = filepath.Join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb")
 	}
-	addUniqueFile(&primaryCursorPaths, cursorIDEStore)
+	addUniquePath(&primaryCursorPaths, cursorIDEStore, false)
 
 	// Detect Antigravity roots (~/.gemini/antigravity, ~/.gemini/antigravity-cli,
 	// Orca agy-sessions). Orca creates one subdirectory per launched session, so
 	// the agy-sessions container itself is recorded; it is expanded at scan time.
-	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity"))
-	addUniqueDir(&agyDirs, filepath.Join(home, ".gemini", "antigravity-cli"))
+	addUniquePath(&agyDirs, filepath.Join(home, ".gemini", "antigravity"), true)
+	addUniquePath(&agyDirs, filepath.Join(home, ".gemini", "antigravity-cli"), true)
 	for _, base := range sessions.OrcaContainerDirs(home, goos, getenv) {
-		addUniqueDir(&agyDirs, base)
+		addUniquePath(&agyDirs, base, true)
 	}
 
 	sort.Strings(claudeDirs)
@@ -1239,25 +1270,17 @@ func detectAllAgentCandidates(home string, getenv func(string) string, goos stri
 	return out
 }
 
-func candidatePathsByAgent(detected []detectedCandidate) map[string][]string {
-	out := make(map[string][]string)
-	for _, dc := range detected {
-		out[dc.Agent] = append(out[dc.Agent], dc.Paths...)
-	}
-	return out
-}
-
 func formatShortPaths(paths []string, home string) string {
 	short := make([]string, len(paths))
 	for i, p := range paths {
-		short[i] = shortenHome(p, home)
+		short[i] = config.ContractHomeWith(p, home)
 	}
 	return strings.Join(short, ", ")
 }
 
 func matchExistingSource(paths []string, existingByPath map[string]config.SourceConfig, home string) (config.SourceConfig, bool) {
 	for _, p := range paths {
-		if sc, ok := existingByPath[filepath.Clean(expandHomeWith(p, home))]; ok {
+		if sc, ok := existingByPath[filepath.Clean(config.ExpandPathWith(p, home))]; ok {
 			return sc, true
 		}
 	}
@@ -1285,10 +1308,6 @@ func suggestAccountName(agent, dir string, siblings []string) string {
 	return ""
 }
 
-func shortenHome(p, home string) string {
-	return config.ContractHomeWith(p, home)
-}
-
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
@@ -1313,44 +1332,37 @@ func defaultPathAndExample(slug string, detected []string, existing []config.Sou
 
 	used := make(map[string]bool, len(existing))
 	for _, s := range existing {
-		if exSlug, ok := config.ParseAgentSlug(s.Agent); ok && exSlug == slug {
+		if exSlug, ok := model.ParseAgent(s.Agent); ok && exSlug == slug {
 			for _, p := range s.AllPaths() {
-				used[filepath.Clean(expandHomeWith(p, home))] = true
+				used[filepath.Clean(config.ExpandPathWith(p, home))] = true
 			}
 		}
 	}
 
-	if slug == model.AgentAntigravity {
-		var unadded []string
-		for _, c := range detected {
-			clean := filepath.Clean(expandHomeWith(c, home))
-			if !used[clean] {
-				unadded = append(unadded, shortenHome(clean, home))
+	pickUnadded := func(list []string, contract bool) []string {
+		var out []string
+		for _, item := range list {
+			clean := filepath.Clean(config.ExpandPathWith(item, home))
+			if used[clean] {
+				continue
+			}
+			if contract {
+				out = append(out, config.ContractHomeWith(clean, home))
+			} else {
+				out = append(out, item)
 			}
 		}
-		if len(unadded) > 0 {
-			return strings.Join(unadded, ", "), example
-		}
-		for _, def := range canonicalDefaults {
-			clean := filepath.Clean(expandHomeWith(def, home))
-			if !used[clean] {
-				unadded = append(unadded, def)
-			}
-		}
-		return strings.Join(unadded, ", "), example
+		return out
 	}
 
-	for _, c := range detected {
-		clean := filepath.Clean(expandHomeWith(c, home))
-		if !used[clean] {
-			return shortenHome(clean, home), example
+	for _, candidates := range [][]string{pickUnadded(detected, true), pickUnadded(canonicalDefaults, false)} {
+		if len(candidates) == 0 {
+			continue
 		}
-	}
-	for _, def := range canonicalDefaults {
-		clean := filepath.Clean(expandHomeWith(def, home))
-		if !used[clean] {
-			return def, example
+		if slug == model.AgentAntigravity {
+			return strings.Join(candidates, ", "), example
 		}
+		return candidates[0], example
 	}
 	return "", example
 }
@@ -1363,10 +1375,6 @@ func splitCommaPaths(raw string) []string {
 		}
 	}
 	return out
-}
-
-func expandHomeWith(p, home string) string {
-	return config.ExpandPathWith(strings.TrimSpace(p), home)
 }
 
 func parseS3URI(raw string) (bucket, prefix string) {

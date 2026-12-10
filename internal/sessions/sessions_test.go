@@ -43,13 +43,12 @@ func TestClaudeDiscoverAndParse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	found, warns, err := sessions.DiscoverAll(sessions.DiscoverOptions{
+	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
 		Agents:             []string{model.AgentClaudeCode},
 		ClaudeProjectsDirs: []string{filepath.Join(tmp, "projects")},
-		NoDefaults:         true,
 	})
-	if err != nil || len(warns) != 0 || len(found) != 1 {
-		t.Fatalf("DiscoverAll: found=%d warns=%v err=%v", len(found), warns, err)
+	if len(warns) != 0 || len(found) != 1 {
+		t.Fatalf("DiscoverAll: found=%d warns=%v", len(found), warns)
 	}
 	if len(found[0].Files) != 2 {
 		t.Fatalf("expected main + subagent file, got %d", len(found[0].Files))
@@ -123,13 +122,12 @@ func TestCodexDiscoverAndParseWithZstdAndSubagent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	found, warns, err := sessions.DiscoverAll(sessions.DiscoverOptions{
+	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
 		Agents:        []string{model.AgentCodex},
 		CodexHomeDirs: []string{codexHome},
-		NoDefaults:    true,
 	})
-	if err != nil || len(warns) != 0 || len(found) != 1 {
-		t.Fatalf("DiscoverAll: found=%d warns=%v err=%v", len(found), warns, err)
+	if len(warns) != 0 || len(found) != 1 {
+		t.Fatalf("DiscoverAll: found=%d warns=%v", len(found), warns)
 	}
 	if found[0].SessionID != "thread-root" || len(found[0].Files) != 2 {
 		t.Fatalf("expected thread-root with 2 files, got %+v", found[0])
@@ -251,14 +249,13 @@ CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);
 		t.Fatal(err)
 	}
 
-	found, warns, err := sessions.DiscoverAll(sessions.DiscoverOptions{
+	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
 		Agents:             []string{model.AgentCursor},
 		CursorStorePaths:   []string{vscdb},
 		CursorProjectsDirs: []string{cliProj},
-		NoDefaults:         true,
 	})
-	if err != nil || len(warns) != 0 || len(found) != 2 {
-		t.Fatalf("DiscoverAll: found=%d warns=%v err=%v", len(found), warns, err)
+	if len(warns) != 0 || len(found) != 2 {
+		t.Fatalf("DiscoverAll: found=%d warns=%v", len(found), warns)
 	}
 
 	byID := map[string]*model.SessionBundle{}
@@ -321,13 +318,12 @@ func TestAntigravityOrcaContainerAndSummariesDB(t *testing.T) {
 		t.Fatalf("ExpandAntigravityRoots = %v, want [%s]", expanded, root)
 	}
 
-	found, warns, err := sessions.DiscoverAll(sessions.DiscoverOptions{
+	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
 		Agents:           []string{model.AgentAntigravity},
 		AntigravityRoots: []string{container},
-		NoDefaults:       true,
 	})
-	if err != nil || len(warns) != 0 || len(found) != 1 {
-		t.Fatalf("DiscoverAll: found=%d warns=%v err=%v", len(found), warns, err)
+	if len(warns) != 0 || len(found) != 1 {
+		t.Fatalf("DiscoverAll: found=%d warns=%v", len(found), warns)
 	}
 
 	b, err := sessions.Parse(found[0], model.FinalizeOptions{MachineID: "m1"})

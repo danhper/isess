@@ -10,16 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
-)
-
-const BundleVersion = 1
-
-const (
-	OpUpsert = "upsert"
-	OpDelete = "delete"
 )
 
 // Canonical agent identifiers stored in SQLite and sync archives.
@@ -119,12 +112,8 @@ type Message struct {
 
 // SessionBundle is the unit serialized into immutable sync delta/compacted files.
 type SessionBundle struct {
-	V         int       `json:"v"`
-	Op        string    `json:"op"` // "upsert" | "delete"
-	SessionID string    `json:"session_id,omitempty"`
-	DeletedAt int64     `json:"deleted_at,omitempty"`
-	Session   *Session  `json:"session,omitempty"`
-	Messages  []Message `json:"messages,omitempty"`
+	Session  *Session  `json:"session,omitempty"`
+	Messages []Message `json:"messages,omitempty"`
 }
 
 // FinalizeOptions controls how a parsed session is normalized into a SessionBundle.
@@ -177,25 +166,21 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 
 	// Deduplicate, sort, and cap touched file paths.
 	if len(s.FilesTouched) > 0 {
-		fileSet := make(map[string]struct{}, len(s.FilesTouched))
+		files := make([]string, 0, len(s.FilesTouched))
 		for _, p := range s.FilesTouched {
 			if p = strings.TrimSpace(p); p != "" {
-				fileSet[p] = struct{}{}
-			}
-		}
-		if len(fileSet) > 0 {
-			files := make([]string, 0, len(fileSet))
-			for p := range fileSet {
 				files = append(files, p)
 			}
-			sort.Strings(files)
-			if len(files) > 200 {
-				files = files[:200]
-			}
-			s.FilesTouched = files
-		} else {
-			s.FilesTouched = nil
 		}
+		slices.Sort(files)
+		files = slices.Compact(files)
+		if len(files) > 200 {
+			files = files[:200]
+		}
+		if len(files) == 0 {
+			files = nil
+		}
+		s.FilesTouched = files
 	}
 
 	// Sanitize messages, assign sequential Seq, and track timestamp bounds & title.
@@ -249,38 +234,25 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 	s.MessageCount = len(messages)
 
 	bundle := &SessionBundle{
-		V:         BundleVersion,
-		Op:        OpUpsert,
-		SessionID: s.ID,
-		Session:   &s,
-		Messages:  messages,
+		Session:  &s,
+		Messages: messages,
 	}
 	s.ContentHash = ComputeHash(bundle)
 	return bundle
 }
 
 // ComputeHash produces a deterministic SHA-256 hex digest of a SessionBundle's
-// canonical content (excluding ContentHash and local-only fields).
+// canonical content (excluding ContentHash and local-only json:"-" fields).
 func ComputeHash(b *SessionBundle) string {
 	if b == nil || b.Session == nil {
 		return ""
 	}
 	copySess := *b.Session
 	copySess.ContentHash = ""
-	copySess.SourcePath = ""
-	copySess.IsLocal = false
-	copySess.NoSync = false
-
-	payload := struct {
-		V        int       `json:"v"`
-		Session  Session   `json:"session"`
-		Messages []Message `json:"messages"`
-	}{
-		V:        b.V,
-		Session:  copySess,
+	raw, _ := json.Marshal(SessionBundle{
+		Session:  &copySess,
 		Messages: b.Messages,
-	}
-	raw, _ := json.Marshal(payload)
+	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -330,7 +302,7 @@ func ToolInputText(raw json.RawMessage) string {
 			for k := range t {
 				keys = append(keys, k)
 			}
-			sort.Strings(keys)
+			slices.Sort(keys)
 			for _, k := range keys {
 				walk(t[k])
 			}
@@ -377,20 +349,15 @@ func DeriveRepoName(workspacePath string) string {
 	}
 	ws = filepath.Clean(ws)
 
-	for dir := ws; ; {
-		gitPath := filepath.Join(dir, ".git")
+	if root := findGitRoot(ws); root != "" {
+		gitPath := filepath.Join(root, ".git")
 		if info, err := os.Stat(gitPath); err == nil {
-			gitDir := resolveGitDir(dir, gitPath, info)
+			gitDir := resolveGitDir(root, gitPath, info)
 			if slug := parseGitRemoteSlug(filepath.Join(gitDir, "config")); slug != "" {
 				return slug
 			}
-			return filepath.Base(dir)
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
+		return filepath.Base(root)
 	}
 
 	base := filepath.Base(ws)
@@ -533,7 +500,7 @@ func singleLine(s string) string {
 }
 
 func firstLines(s string, maxLines int) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
+	lines := strings.SplitN(strings.TrimSpace(s), "\n", maxLines+1)
 	if len(lines) > maxLines {
 		lines = lines[:maxLines]
 	}

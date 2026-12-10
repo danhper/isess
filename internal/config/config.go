@@ -38,21 +38,7 @@ type SourceConfig struct {
 // AllPaths returns all non-empty, home-expanded, deduplicated paths configured
 // on this source.
 func (s SourceConfig) AllPaths() []string {
-	var out []string
-	seen := make(map[string]bool)
-	for _, raw := range s.Paths {
-		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
-		}
-		p = filepath.Clean(ExpandPath(p))
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		out = append(out, p)
-	}
-	return out
+	return dedupePaths(cleanExpandedPaths(s.Paths))
 }
 
 // SyncEnabled reports whether sessions from this source should be pushed to the
@@ -178,12 +164,6 @@ func DefaultConfigPath() string {
 	return filepath.Join(home, ".config", "isess", "config.toml")
 }
 
-// DefaultAgeKeyPath returns the default age identity file path next to config.toml
-// (~/.config/isess/age.key).
-func DefaultAgeKeyPath() string {
-	return filepath.Join(filepath.Dir(DefaultConfigPath()), "age.key")
-}
-
 // DefaultDataDir returns ~/.local/share/isess (or ISESS_DATA_DIR).
 func DefaultDataDir() string {
 	if p := os.Getenv("ISESS_DATA_DIR"); p != "" {
@@ -294,24 +274,12 @@ func (c Config) forSave() Config {
 			out.DBPath = ContractHome(out.DBPath)
 		}
 	}
-	if len(out.Index.ExcludePaths) > 0 {
-		contracted := make([]string, len(out.Index.ExcludePaths))
-		for i, p := range out.Index.ExcludePaths {
-			contracted[i] = ContractHome(p)
-		}
-		out.Index.ExcludePaths = contracted
-	}
+	out.Index.ExcludePaths = contractPaths(out.Index.ExcludePaths)
 	if len(out.Index.Sources) > 0 {
 		sources := make([]SourceConfig, len(out.Index.Sources))
 		for i, s := range out.Index.Sources {
 			sources[i] = s
-			if len(s.Paths) > 0 {
-				paths := make([]string, len(s.Paths))
-				for j, p := range s.Paths {
-					paths[j] = ContractHome(p)
-				}
-				sources[i].Paths = paths
-			}
+			sources[i].Paths = contractPaths(s.Paths)
 		}
 		out.Index.Sources = sources
 	}
@@ -440,6 +408,17 @@ func cleanStrings(in []string) []string {
 		if t := strings.TrimSpace(s); t != "" {
 			out = append(out, t)
 		}
+	}
+	return out
+}
+
+func contractPaths(in []string) []string {
+	if len(in) == 0 {
+		return in
+	}
+	out := make([]string, len(in))
+	for i, p := range in {
+		out[i] = ContractHome(p)
 	}
 	return out
 }

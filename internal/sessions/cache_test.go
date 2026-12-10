@@ -14,10 +14,9 @@ import (
 
 func discoverIDs(t *testing.T, opts sessions.DiscoverOptions) []string {
 	t.Helper()
-	opts.NoDefaults = true
-	found, warns, err := sessions.DiscoverAll(opts)
-	if err != nil || len(warns) != 0 {
-		t.Fatalf("DiscoverAll: warns=%v err=%v", warns, err)
+	found, warns := sessions.DiscoverAll(opts)
+	if len(warns) != 0 {
+		t.Fatalf("DiscoverAll: warns=%v", warns)
 	}
 	var ids []string
 	for _, d := range found {

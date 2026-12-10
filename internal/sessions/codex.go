@@ -190,15 +190,8 @@ func readCodexHeader(path string) (*codexSessionMeta, error) {
 	return &meta, nil
 }
 
-func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns, noDefaults bool) ([]Discovered, []string) {
+func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns bool) ([]Discovered, []string) {
 	var warnings []string
-	if len(codexHomes) == 0 && !noDefaults {
-		if env := os.Getenv("CODEX_HOME"); env != "" {
-			codexHomes = []string{env}
-		} else if home, err := os.UserHomeDir(); err == nil {
-			codexHomes = []string{filepath.Join(home, ".codex")}
-		}
-	}
 
 	type entry struct {
 		path string
@@ -339,9 +332,7 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 	var curModel string
 	var seenUsageRecord bool
 	var lastTotal *codexUsage
-	toolIdxByCall := map[string]int{}
-	toolNameByCall := map[string]string{}
-	toolInputByCall := map[string]json.RawMessage{}
+	toolsByCall := map[string]pendingToolCall{}
 
 	addUsage := func(u codexUsage) {
 		sess.InputTokens += u.InputTokens
@@ -373,19 +364,17 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 			Timestamp:   ts,
 		})
 		if callID != "" {
-			toolIdxByCall[callID] = idx
-			toolNameByCall[callID] = name
-			toolInputByCall[callID] = input
+			toolsByCall[callID] = pendingToolCall{idx: idx, name: name, input: input}
 		}
 	}
 
 	applyToolResult := func(callID, output, errText string) {
-		idx, ok := toolIdxByCall[callID]
+		tc, ok := toolsByCall[callID]
 		if !ok {
 			return
 		}
-		(*msgs)[idx].ToolSummary = model.SummarizeToolCall(toolNameByCall[callID], toolInputByCall[callID], output, errText)
-		(*msgs)[idx].ToolOutput = model.ToolOutputText(output, errText)
+		(*msgs)[tc.idx].ToolSummary = model.SummarizeToolCall(tc.name, tc.input, output, errText)
+		(*msgs)[tc.idx].ToolOutput = model.ToolOutputText(output, errText)
 	}
 
 	return readJSONL(rc, func(raw []byte, eof bool) error {
@@ -619,13 +608,4 @@ func extractPatchPaths(name string, input json.RawMessage) []string {
 		}
 	}
 	return out
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
 }

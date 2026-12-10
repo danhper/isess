@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,8 +72,9 @@ type Manager struct {
 	Sources []config.SourceConfig
 }
 
-// DefaultManager returns a Manager configured for the current user environment.
-func DefaultManager() (*Manager, error) {
+// ManagerForConfig returns a Manager configured for the current user and any
+// [[index.sources]] configured in cfg.
+func ManagerForConfig(cfg config.Config) (*Manager, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolving home directory: %w", err)
@@ -82,18 +84,8 @@ func DefaultManager() (*Manager, error) {
 		Getenv:  os.Getenv,
 		GOOS:    runtime.GOOS,
 		Content: skills.SkillMD,
+		Sources: cfg.Index.Sources,
 	}, nil
-}
-
-// ManagerForConfig returns a Manager aware of any [[index.sources]] configured
-// in cfg.
-func ManagerForConfig(cfg config.Config) (*Manager, error) {
-	mgr, err := DefaultManager()
-	if err != nil {
-		return nil, err
-	}
-	mgr.Sources = cfg.Index.Sources
-	return mgr, nil
 }
 
 func (m *Manager) getenv(key string) string {
@@ -156,7 +148,7 @@ func (m *Manager) Targets() []Target {
 		var out []Target
 		idxByFile := make(map[string]int)
 		for _, sc := range m.Sources {
-			slug, ok := config.ParseAgentSlug(sc.Agent)
+			slug, ok := model.ParseAgent(sc.Agent)
 			if !ok || len(sc.AllPaths()) == 0 {
 				continue
 			}
@@ -174,7 +166,7 @@ func (m *Manager) Targets() []Target {
 				}
 			}
 			for _, rawPath := range sc.AllPaths() {
-				p := filepath.Clean(expandHomeDir(rawPath, home))
+				p := filepath.Clean(config.ExpandPathWith(rawPath, home))
 				var skillsParent string
 				switch slug {
 				case model.AgentClaudeCode:
@@ -268,13 +260,8 @@ func buildTargetIndex(targets []Target) map[string][]int {
 	byKey := make(map[string][]int, len(targets)*4)
 	add := func(k string, idx int) {
 		k = strings.ToLower(strings.TrimSpace(k))
-		if k == "" {
+		if k == "" || slices.Contains(byKey[k], idx) {
 			return
-		}
-		for _, prev := range byKey[k] {
-			if prev == idx {
-				return
-			}
 		}
 		byKey[k] = append(byKey[k], idx)
 	}
@@ -556,8 +543,4 @@ func splitList(raw string) []string {
 	return strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t'
 	})
-}
-
-func expandHomeDir(p, home string) string {
-	return config.ExpandPathWith(p, home)
 }
