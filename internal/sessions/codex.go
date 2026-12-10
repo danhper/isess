@@ -368,6 +368,7 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 			ToolName:    name,
 			ToolVerb:    verb,
 			ToolSummary: model.SummarizeToolCall(name, input, "", ""),
+			ToolInput:   model.ToolInputText(input),
 			Model:       curModel,
 			Timestamp:   ts,
 		})

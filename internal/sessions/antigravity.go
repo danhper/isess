@@ -413,6 +413,7 @@ func ParseAntigravityReader(
 					ToolName:    name,
 					ToolVerb:    verb,
 					ToolSummary: model.SummarizeToolCall(name, args, "", ""),
+					ToolInput:   model.ToolInputText(args),
 					Model:       step.Model,
 					Timestamp:   ts,
 				})

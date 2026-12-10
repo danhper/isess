@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	schemaVersion  = 1
+	schemaVersion  = 2
 	sessionColumns = `s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
        s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
        s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	tool_name     TEXT NOT NULL DEFAULT '',
 	tool_verb     TEXT NOT NULL DEFAULT '',
 	tool_summary  TEXT NOT NULL DEFAULT '',
+	tool_input    TEXT NOT NULL DEFAULT '',
 	model         TEXT NOT NULL DEFAULT '',
 	timestamp     INTEGER NOT NULL DEFAULT 0,
 	input_tokens  INTEGER NOT NULL DEFAULT 0,
@@ -170,10 +171,28 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("migrating schema: %w", err)
 	}
+	if err := s.addToolInputColumn(); err != nil {
+		return fmt.Errorf("migrating schema: %w", err)
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO schema_meta(key, value) VALUES('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		fmt.Sprintf("%d", schemaVersion),
 	)
+	return err
+}
+
+// addToolInputColumn upgrades a version-1 database, whose messages table
+// predates tool_input. Existing sessions keep an empty tool_input until they
+// are reparsed (`isess index --full`) with index_tool_input enabled.
+func (s *Store) addToolInputColumn() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = 'tool_input'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN tool_input TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 
@@ -292,8 +311,8 @@ ON CONFLICT(id) DO UPDATE SET
 	msgStmt, err := tx.PrepareContext(ctx, `
 INSERT INTO messages (
 	session_id, seq, role, content, thinking, tool_name, tool_verb,
-	tool_summary, model, timestamp, input_tokens, output_tokens
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	tool_summary, tool_input, model, timestamp, input_tokens, output_tokens
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return false, err
 	}
@@ -313,7 +332,7 @@ INSERT INTO messages_fts (
 	for _, m := range b.Messages {
 		if _, err := msgStmt.ExecContext(ctx,
 			sess.ID, m.Seq, m.Role, m.Content, m.Thinking,
-			m.ToolName, m.ToolVerb, m.ToolSummary, m.Model,
+			m.ToolName, m.ToolVerb, m.ToolSummary, m.ToolInput, m.Model,
 			m.Timestamp, m.InputTokens, m.OutputTokens,
 		); err != nil {
 			return false, fmt.Errorf("inserting message %s#%d: %w", sess.ID, m.Seq, err)
@@ -327,7 +346,13 @@ INSERT INTO messages_fts (
 				ftsContent = m.Thinking
 			}
 		}
-		if ftsContent == "" && m.ToolSummary == "" && m.Seq != 1 {
+		// The FTS tool_summary column also carries the full tool input, so a
+		// search matches text past the summary's truncation point.
+		ftsTool := m.ToolSummary
+		if m.ToolInput != "" {
+			ftsTool = strings.TrimSpace(ftsTool + "\n" + m.ToolInput)
+		}
+		if ftsContent == "" && ftsTool == "" && m.Seq != 1 {
 			continue
 		}
 		titleForFTS := ""
@@ -337,7 +362,7 @@ INSERT INTO messages_fts (
 			wsForFTS = wsLabel
 		}
 		if _, err := ftsStmt.ExecContext(ctx,
-			sess.ID, m.Seq, m.Role, titleForFTS, wsForFTS, ftsContent, m.ToolSummary,
+			sess.ID, m.Seq, m.Role, titleForFTS, wsForFTS, ftsContent, ftsTool,
 		); err != nil {
 			return false, fmt.Errorf("indexing FTS %s#%d: %w", sess.ID, m.Seq, err)
 		}
@@ -630,7 +655,7 @@ LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 func (s *Store) GetMessages(ctx context.Context, sessionID string) ([]model.Message, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT seq, role, content, thinking, tool_name, tool_verb, tool_summary,
-       model, timestamp, input_tokens, output_tokens
+       tool_input, model, timestamp, input_tokens, output_tokens
 FROM messages
 WHERE session_id = ?
 ORDER BY seq ASC`, sessionID)
@@ -644,7 +669,7 @@ ORDER BY seq ASC`, sessionID)
 		var m model.Message
 		if err := rows.Scan(
 			&m.Seq, &m.Role, &m.Content, &m.Thinking,
-			&m.ToolName, &m.ToolVerb, &m.ToolSummary, &m.Model,
+			&m.ToolName, &m.ToolVerb, &m.ToolSummary, &m.ToolInput, &m.Model,
 			&m.Timestamp, &m.InputTokens, &m.OutputTokens,
 		); err != nil {
 			return nil, err

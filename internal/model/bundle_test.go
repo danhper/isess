@@ -82,3 +82,26 @@ func TestAntigravityUnwrapsPromptToolArgsAndInfersWorkspace(t *testing.T) {
 		t.Fatalf("expected run_command tool message")
 	}
 }
+
+func TestToolInputText(t *testing.T) {
+	in := []byte(`{"old_string":"a@b","file_path":"/x/cfg","edits":[{"new_string":"Daniel"}],"n":3,"replace_all":true}`)
+	got := model.ToolInputText(in)
+	want := "Daniel\n/x/cfg\na@b"
+	if got != want {
+		t.Fatalf("ToolInputText = %q, want %q", got, want)
+	}
+	if model.ToolInputText(nil) != "" || model.ToolInputText([]byte("not json")) != "" {
+		t.Fatal("expected empty text for empty or invalid input")
+	}
+}
+
+func TestFinalizeBundleKeepToolInput(t *testing.T) {
+	raw := []model.Message{{Role: "tool", ToolName: "Bash", ToolSummary: "Bash(ls)", ToolInput: "ls -la"}}
+	sess := &model.Session{Agent: "claude", NativeID: "s"}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{}).Messages[0].ToolInput; got != "" {
+		t.Fatalf("tool input kept without KeepToolInput: %q", got)
+	}
+	if got := model.FinalizeBundle(sess, raw, model.FinalizeOptions{KeepToolInput: true}).Messages[0].ToolInput; got != "ls -la" {
+		t.Fatalf("tool input dropped with KeepToolInput: %q", got)
+	}
+}

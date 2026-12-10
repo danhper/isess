@@ -549,6 +549,7 @@ func parseCursor(d Discovered, opts model.FinalizeOptions) (*model.SessionBundle
 					ToolName:    b.Tool.Name,
 					ToolVerb:    verb,
 					ToolSummary: model.SummarizeToolCall(b.Tool.Name, input, outText, errText),
+					ToolInput:   model.ToolInputText(input),
 					Model:       modelName,
 					Timestamp:   ts,
 				})
@@ -631,6 +632,7 @@ func parseCursorCLI(d Discovered, opts model.FinalizeOptions) (*model.SessionBun
 					ToolName:    b.Name,
 					ToolVerb:    verb,
 					ToolSummary: model.SummarizeToolCall(b.Name, b.Input, "", ""),
+					ToolInput:   model.ToolInputText(b.Input),
 					Timestamp:   ts,
 				})
 			}

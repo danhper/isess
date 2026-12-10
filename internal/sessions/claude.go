@@ -301,6 +301,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 						ToolName:    b.Name,
 						ToolVerb:    verb,
 						ToolSummary: model.SummarizeToolCall(b.Name, b.Input, "", ""),
+						ToolInput:   model.ToolInputText(b.Input),
 						Model:       m.Model,
 						Timestamp:   ts,
 					})
