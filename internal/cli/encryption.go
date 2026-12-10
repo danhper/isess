@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"filippo.io/age"
 	"github.com/danhper/isess/internal/config"
@@ -185,9 +186,9 @@ func newEncryptionInitCmd(flags *appFlags) *cobra.Command {
 				fmt.Fprintln(out, "To set up another computer, copy this key file securely (do NOT put it in your sync folder) and run `isess encryption init --identity-file <path>` (or `isess setup`).")
 			}
 
-			// Check if the configured sync folder has plaintext objects needing migration.
+			// Check if the configured sync store has plaintext objects needing migration.
 			if cfg.Sync.Backend != "" {
-				if raw, rerr := isync.OpenRaw(cfg.Sync); rerr == nil {
+				if raw, rerr := isync.OpenRaw(cmd.Context(), cfg.Sync); rerr == nil {
 					if insp, ierr := isync.InspectStore(cmd.Context(), raw); ierr == nil {
 						if len(insp.PlaintextKeys) > 0 {
 							fmt.Fprintf(out, "\nNext step: found %d existing plaintext sync object(s). Run `isess encryption migrate` to encrypt them.\n", len(insp.PlaintextKeys))
@@ -264,11 +265,17 @@ func gatherEncryptionStatus(ctx context.Context, cfg config.Config) encryptionSt
 
 	if cfg.Sync.Backend != "" {
 		p.RemoteConfigured = true
-		raw, err := isync.OpenRaw(cfg.Sync)
+		probeCtx := ctx
+		var cancel context.CancelFunc
+		if cfg.Sync.Backend == "s3" {
+			probeCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+		}
+		raw, err := isync.OpenRaw(probeCtx, cfg.Sync)
 		if err != nil {
 			p.RemoteError = err.Error()
 		} else {
-			insp, err := isync.InspectStore(ctx, raw)
+			insp, err := isync.InspectStore(probeCtx, raw)
 			if err != nil {
 				p.RemoteError = err.Error()
 			} else {
@@ -465,7 +472,7 @@ func newEncryptionMigrateCmd(flags *appFlags) *cobra.Command {
 			}
 			defer lk.Release()
 
-			raw, err := isync.OpenRaw(cfg.Sync)
+			raw, err := isync.OpenRaw(cmd.Context(), cfg.Sync)
 			if err != nil {
 				return err
 			}
@@ -528,7 +535,7 @@ func newEncryptionReencryptCmd(flags *appFlags) *cobra.Command {
 			}
 			defer lk.Release()
 
-			raw, err := isync.OpenRaw(cfg.Sync)
+			raw, err := isync.OpenRaw(cmd.Context(), cfg.Sync)
 			if err != nil {
 				return err
 			}
