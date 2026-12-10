@@ -71,7 +71,7 @@ func (f *appFlags) loadConfig() (config.Config, error) {
 		return cfg, err
 	}
 	if f.dbPath != "" {
-		cfg.DBPath = f.dbPath
+		cfg.DBPath = config.ExpandPath(f.dbPath)
 	}
 	return cfg, nil
 }

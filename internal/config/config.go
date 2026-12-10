@@ -14,11 +14,11 @@ import (
 
 // Config holds user-level configuration for isess.
 type Config struct {
-	MachineID   string      `toml:"machine_id"`
-	MachineName string      `toml:"machine_name"`
-	DBPath      string      `toml:"db_path"`
-	Index       IndexConfig `toml:"index"`
-	Sync        SyncConfig  `toml:"sync"`
+	MachineID   string       `toml:"machine_id"`
+	MachineName string       `toml:"machine_name"`
+	DBPath      string       `toml:"db_path,omitempty"`
+	Index       IndexConfig  `toml:"index"`
+	Sync        SyncConfig   `toml:"sync"`
 	Daemon      DaemonConfig `toml:"daemon"`
 }
 
@@ -35,8 +35,8 @@ type SourceConfig struct {
 	Sync  *bool    `toml:"sync,omitempty"`  // nil/true = push to sync store; false = local-only
 }
 
-// AllPaths returns all non-empty, ~-expanded, deduplicated paths configured on
-// this source.
+// AllPaths returns all non-empty, home-expanded, deduplicated paths configured
+// on this source.
 func (s SourceConfig) AllPaths() []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -45,7 +45,7 @@ func (s SourceConfig) AllPaths() []string {
 		if p == "" {
 			continue
 		}
-		p = filepath.Clean(expandHome(p))
+		p = filepath.Clean(ExpandPath(p))
 		if seen[p] {
 			continue
 		}
@@ -87,10 +87,10 @@ func (e EncryptionConfig) Enabled() bool {
 
 // SyncConfig configures cross-machine synchronization.
 type SyncConfig struct {
-	Backend          string           `toml:"backend" json:"backend"`                       // "" (disabled) or "folder"
-	FolderPath       string           `toml:"folder_path" json:"folder_path"`               // path inside iCloud / Syncthing / Dropbox / local dir
-	CompactThreshold int              `toml:"compact_threshold" json:"compact_threshold"`   // compact deltas after N files (default 25)
-	Encryption       EncryptionConfig `toml:"encryption,omitempty" json:"encryption"`       // optional client-side encryption for synced objects
+	Backend          string           `toml:"backend" json:"backend"`                     // "" (disabled) or "folder"
+	FolderPath       string           `toml:"folder_path,omitempty" json:"folder_path"`   // path inside iCloud / Syncthing / Dropbox / local dir
+	CompactThreshold int              `toml:"compact_threshold" json:"compact_threshold"` // compact deltas after N files (default 25)
+	Encryption       EncryptionConfig `toml:"encryption,omitempty" json:"encryption"`     // optional client-side encryption for synced objects
 }
 
 // DaemonConfig controls background watching and periodic sync.
@@ -103,10 +103,10 @@ type DaemonConfig struct {
 // DefaultConfigPath returns ~/.config/isess/config.toml (or ISESS_CONFIG).
 func DefaultConfigPath() string {
 	if p := os.Getenv("ISESS_CONFIG"); p != "" {
-		return expandHome(p)
+		return ExpandPath(p)
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "isess", "config.toml")
+		return filepath.Join(ExpandPath(xdg), "isess", "config.toml")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -124,10 +124,10 @@ func DefaultAgeKeyPath() string {
 // DefaultDataDir returns ~/.local/share/isess (or ISESS_DATA_DIR).
 func DefaultDataDir() string {
 	if p := os.Getenv("ISESS_DATA_DIR"); p != "" {
-		return expandHome(p)
+		return ExpandPath(p)
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "isess")
+		return filepath.Join(ExpandPath(xdg), "isess")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -171,6 +171,8 @@ func Default() Config {
 func Load(path string) (Config, error) {
 	if path == "" {
 		path = DefaultConfigPath()
+	} else {
+		path = ExpandPath(path)
 	}
 	cfg := Default()
 	data, err := os.ReadFile(path)
@@ -192,10 +194,14 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// Save writes cfg to path (creating parent directories as needed).
+// Save writes cfg to path (creating parent directories as needed). Paths under
+// the user's home directory are contracted to ~/... and db_path is omitted when
+// equal to DefaultDBPath().
 func Save(path string, cfg Config) error {
 	if path == "" {
 		path = DefaultConfigPath()
+	} else {
+		path = ExpandPath(path)
 	}
 	cfg.normalize()
 	if err := cfg.validate(); err != nil {
@@ -204,7 +210,7 @@ func Save(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := toml.Marshal(cfg)
+	data, err := toml.Marshal(cfg.forSave())
 	if err != nil {
 		return err
 	}
@@ -215,11 +221,54 @@ func Save(path string, cfg Config) error {
 	return os.Rename(tmp, path)
 }
 
+func (c Config) forSave() Config {
+	out := c
+	if out.DBPath != "" {
+		if filepath.Clean(out.DBPath) == filepath.Clean(DefaultDBPath()) {
+			out.DBPath = ""
+		} else {
+			out.DBPath = ContractHome(out.DBPath)
+		}
+	}
+	if len(out.Index.ExcludePaths) > 0 {
+		contracted := make([]string, len(out.Index.ExcludePaths))
+		for i, p := range out.Index.ExcludePaths {
+			contracted[i] = ContractHome(p)
+		}
+		out.Index.ExcludePaths = contracted
+	}
+	if len(out.Index.Sources) > 0 {
+		sources := make([]SourceConfig, len(out.Index.Sources))
+		for i, s := range out.Index.Sources {
+			sources[i] = s
+			if len(s.Paths) > 0 {
+				paths := make([]string, len(s.Paths))
+				for j, p := range s.Paths {
+					paths[j] = ContractHome(p)
+				}
+				sources[i].Paths = paths
+			}
+		}
+		out.Index.Sources = sources
+	}
+	if out.Sync.FolderPath != "" {
+		out.Sync.FolderPath = ContractHome(out.Sync.FolderPath)
+	}
+	if out.Sync.Encryption.IdentityFile != "" {
+		out.Sync.Encryption.IdentityFile = ContractHome(out.Sync.Encryption.IdentityFile)
+	}
+	if out.Sync.Encryption.RecipientsFile != "" {
+		out.Sync.Encryption.RecipientsFile = ContractHome(out.Sync.Encryption.RecipientsFile)
+	}
+	return out
+}
+
 func (c *Config) normalize() {
+	c.DBPath = strings.TrimSpace(c.DBPath)
 	if c.DBPath == "" {
 		c.DBPath = DefaultDBPath()
 	}
-	c.DBPath = expandHome(c.DBPath)
+	c.DBPath = ExpandPath(c.DBPath)
 	if c.MachineID == "" {
 		c.MachineID = loadOrCreateMachineID(filepath.Dir(c.DBPath))
 	}
@@ -233,33 +282,48 @@ func (c *Config) normalize() {
 	if c.Index.MaxMessageBytes <= 0 {
 		c.Index.MaxMessageBytes = 64 * 1024
 	}
-	for i, s := range c.Index.Sources {
-		c.Index.Sources[i].Agent = strings.TrimSpace(s.Agent)
-		c.Index.Sources[i].Name = strings.TrimSpace(s.Name)
-		if len(s.Paths) > 0 {
-			cleaned := make([]string, 0, len(s.Paths))
-			for _, p := range s.Paths {
-				if tp := strings.TrimSpace(p); tp != "" {
-					cleaned = append(cleaned, expandHome(tp))
-				}
+	if len(c.Index.ExcludePaths) > 0 {
+		cleaned := make([]string, 0, len(c.Index.ExcludePaths))
+		for _, p := range c.Index.ExcludePaths {
+			if tp := strings.TrimSpace(p); tp != "" {
+				cleaned = append(cleaned, ExpandPath(tp))
 			}
-			c.Index.Sources[i].Paths = cleaned
 		}
+		c.Index.ExcludePaths = cleaned
 	}
+	if len(c.Index.Sources) > 0 {
+		sources := make([]SourceConfig, len(c.Index.Sources))
+		for i, s := range c.Index.Sources {
+			sources[i] = s
+			sources[i].Agent = strings.TrimSpace(s.Agent)
+			sources[i].Name = strings.TrimSpace(s.Name)
+			if len(s.Paths) > 0 {
+				cleaned := make([]string, 0, len(s.Paths))
+				for _, p := range s.Paths {
+					if tp := strings.TrimSpace(p); tp != "" {
+						cleaned = append(cleaned, ExpandPath(tp))
+					}
+				}
+				sources[i].Paths = cleaned
+			}
+		}
+		c.Index.Sources = sources
+	}
+	c.Sync.FolderPath = strings.TrimSpace(c.Sync.FolderPath)
 	if c.Sync.FolderPath != "" {
-		c.Sync.FolderPath = expandHome(c.Sync.FolderPath)
+		c.Sync.FolderPath = ExpandPath(c.Sync.FolderPath)
 	}
 	if c.Sync.CompactThreshold <= 0 {
 		c.Sync.CompactThreshold = 25
 	}
 	c.Sync.Encryption.Method = strings.ToLower(strings.TrimSpace(c.Sync.Encryption.Method))
 	if strings.TrimSpace(c.Sync.Encryption.IdentityFile) != "" {
-		c.Sync.Encryption.IdentityFile = expandHome(strings.TrimSpace(c.Sync.Encryption.IdentityFile))
+		c.Sync.Encryption.IdentityFile = ExpandPath(strings.TrimSpace(c.Sync.Encryption.IdentityFile))
 	} else {
 		c.Sync.Encryption.IdentityFile = ""
 	}
 	if strings.TrimSpace(c.Sync.Encryption.RecipientsFile) != "" {
-		c.Sync.Encryption.RecipientsFile = expandHome(strings.TrimSpace(c.Sync.Encryption.RecipientsFile))
+		c.Sync.Encryption.RecipientsFile = ExpandPath(strings.TrimSpace(c.Sync.Encryption.RecipientsFile))
 	} else {
 		c.Sync.Encryption.RecipientsFile = ""
 	}
@@ -316,21 +380,4 @@ func loadOrCreateMachineID(dataDir string) string {
 		_ = os.WriteFile(p, []byte(id+"\n"), 0o600)
 	}
 	return id
-}
-
-func expandHome(p string) string {
-	if p == "" || p[0] != '~' {
-		return p
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return p
-	}
-	if p == "~" {
-		return home
-	}
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(home, p[2:])
-	}
-	return p
 }
