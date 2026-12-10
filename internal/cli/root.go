@@ -18,6 +18,7 @@ import (
 	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 type appFlags struct {
@@ -43,9 +44,9 @@ func NewRootCmd() *cobra.Command {
 		Long: "Index, full-text search, and sync coding-agent sessions from Claude Code,\n" +
 			"Codex, Cursor (IDE + CLI), and Antigravity into a local SQLite + FTS5 DB.\n\n" +
 			"Config: ~/.config/isess/config.toml ($ISESS_CONFIG)\n" +
-			"Run `isess setup` for an interactive walkthrough, or `isess setup --help`\n" +
-			"(`isess help setup`) for the complete setup, multi-account `[[index.sources]]`,\n" +
-			"sync, skill, and daemon guide.",
+			"Get started with `isess setup` (interactive), or `isess setup --yes` to accept\n" +
+			"detected defaults non-interactively. `isess setup --help` is the complete setup,\n" +
+			"multi-account `[[index.sources]]`, sync, encryption, skill, and service guide.",
 		Version:       Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -54,7 +55,6 @@ func NewRootCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&flags.dbPath, "db", "", "override local SQLite DB path")
 
 	root.AddCommand(
-		newInitCmd(flags),
 		newSetupCmd(flags),
 		newIndexCmd(flags),
 		newSyncCmd(flags),
@@ -141,8 +141,8 @@ func isTerminalFile(f *os.File) bool {
 	if f == nil {
 		return false
 	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	// A real TTY check: /dev/null is also a character device.
+	return term.IsTerminal(int(f.Fd()))
 }
 
 func shortID(id string) string {

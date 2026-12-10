@@ -2,49 +2,61 @@
 
 Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
 
+## Installation
+
+Download a prebuilt binary for your platform from the [GitHub releases](https://github.com/danhper/isess/releases) and put `isess` somewhere on your `PATH`, or install from source:
+
+```sh
+go install github.com/danhper/isess/cmd/isess@latest
+```
+
+The examples below assume `isess` is on your `PATH`.
+
 ## Quick Start
 
 ```sh
-go build -o isess ./cmd/isess
+# One-step onboarding: config, agent accounts, sync + encryption, agent skill,
+# first index/sync, and the background service (launchd / systemd)
+isess setup
 
-# Initialize config (synced folder such as iCloud Drive, Syncthing, Dropbox — or an S3-compatible bucket)
-./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
-# Or S3 / Cloudflare R2 / MinIO / Backblaze B2:
-./isess init --sync-s3-bucket "my-isess-sessions" --sync-s3-prefix "isess" --sync-s3-region "us-east-1"
-
-# Incrementally index local sessions across all 4 agents
-./isess index
+# Non-interactive (scripts and coding agents): flags answer questions, --yes accepts the remaining defaults
+isess setup --yes --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess" --encrypt
+isess setup --yes --sync-s3-bucket "my-isess-sessions" --sync-s3-prefix "isess" --sync-s3-region "us-east-1"
+isess setup --yes --source claude/personal=~/.claude.personal --local-source claude/work=~/.claude
 
 # Inspect status and detected agent stores
-./isess status
+isess status
+
+# Incrementally index local sessions (the background service does this automatically)
+isess index
 
 # Full-text search across all machines (or --here for the current git repo)
-./isess search "sqlite fts5" --agent claude --since 30d
-./isess search "sync" --here
+isess search "sqlite fts5" --agent claude --since 30d
+isess search "sync" --here
 
 # Interactive fuzzy search with fzf
-./isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview './isess show {1}'
+isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview 'isess show {1}'
 
 # Browse recent sessions and inspect one (with optional slicing/filtering)
-./isess list --here
-./isess show <id-or-prefix> --markdown --tail 20
-./isess show <id-or-prefix> --from 10 --to 30 --tools --thinking
+isess list --here
+isess show <id-or-prefix> --markdown --tail 20
+isess show <id-or-prefix> --from 10 --to 30 --tools --thinking
 
-# Install the isess Agent Skill (SKILL.md) so coding agents know how to use isess
-./isess skill install            # interactive agent picker (or --agent claude,codex,cursor,agy / --all)
-./isess skill status
-./isess skill uninstall
+# Manage the isess Agent Skill (SKILL.md) separately from setup
+isess skill install            # interactive agent picker (or --agent claude,codex,cursor,agy / --all)
+isess skill status
+isess skill uninstall
 
 # Sync with other computers (optionally with age encryption at rest)
-./isess encryption init          # generate ~/.config/isess/age.key (or --keychain / --identity-file)
-./isess encryption migrate       # encrypt existing plaintext synced files in-place
-./isess sync
+isess encryption init          # generate ~/.config/isess/age.key (or --keychain / --identity-file)
+isess encryption migrate       # encrypt existing plaintext synced files in-place
+isess sync
 
 # Run background auto-indexer + sync daemon (or install macOS launchd / Linux systemd user service)
-./isess daemon
-./isess service install
-./isess service restart
-./isess service status
+isess daemon
+isess service install
+isess service restart
+isess service status
 ```
 
 ### Profiling the daemon
@@ -52,13 +64,13 @@ go build -o isess ./cmd/isess
 Set `ISESS_PPROF` to a listen address to expose Go's `net/http/pprof` endpoints and log the wall time, bytes allocated, and live heap of every index/sync pass. Profiling is off when the variable is unset.
 
 ```bash
-ISESS_PPROF=127.0.0.1:6061 ./isess daemon
+ISESS_PPROF=127.0.0.1:6061 isess daemon
 # or, for the systemd user service:
 systemctl --user edit isess   # add: [Service]\nEnvironment=ISESS_PPROF=127.0.0.1:6061
 systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
 
-go tool pprof -sample_index=alloc_space -top ./isess http://127.0.0.1:6061/debug/pprof/allocs
-go tool pprof -top ./isess 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
+go tool pprof -sample_index=alloc_space -top "$(command -v isess)" http://127.0.0.1:6061/debug/pprof/allocs
+go tool pprof -top "$(command -v isess)" 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
 ```
 
 ## S3-Compatible Sync
@@ -83,7 +95,7 @@ profile  = "r2"                                        # reads ~/.aws/credential
 # secret_access_key         = "..."
 ```
 
-- **CLI setup**: `isess init --sync-s3-bucket my-bucket --sync-s3-endpoint https://<account>.r2.cloudflarestorage.com --sync-s3-region auto --sync-s3-profile r2` (or enter `s3://my-bucket/isess` in `isess setup`).
+- **CLI setup**: `isess setup --sync-s3-bucket my-bucket --sync-s3-endpoint https://<account>.r2.cloudflarestorage.com --sync-s3-region auto --sync-s3-profile r2` (add `--yes` for non-interactive use), or enter `s3://my-bucket/isess` at the sync prompt of `isess setup`.
 - **Credentials precedence**: `ISESS_S3_ACCESS_KEY_ID` / `ISESS_S3_SECRET_ACCESS_KEY` (+ optional `ISESS_S3_SESSION_TOKEN`) → `[sync.s3]` `access_key_id` + `secret_access_key` / `secret_access_key_command` → `[sync.s3] profile` (`~/.aws/credentials` & `~/.aws/config`, including `credential_process`, `region`, and `endpoint_url`) → `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` → `AWS_PROFILE` / `[default]` profile. Explicit `isess` config/profile takes precedence over ambient `AWS_*` shell variables so work AWS sessions never interfere with personal sync.
 - **Encryption**: `[sync.encryption]` (`age`) works transparently on top of S3 just like folder sync — objects are encrypted client-side before upload (`*.jsonl.gz.age`).
 
@@ -107,6 +119,7 @@ identity_file = "~/.config/isess/age.key" # mode 0600, kept outside sync folder
 # recipients_file  = "~/.config/isess/recipients.txt"
 ```
 
+- `isess setup --encrypt` (or answering yes in the wizard) generates `~/.config/isess/age.key` and enables encryption; when joining a store that is already encrypted, setup detects it and asks for the existing key (import it first with `isess encryption init --import-stdin`).
 - Run `isess encryption init` (or `--keychain` to store in macOS Keychain / Linux Secret Service) to enable encryption, and `isess encryption migrate` to encrypt any existing plaintext `*.jsonl.gz` files across all machines in one step.
 - Run `isess encryption status`, `isess encryption pubkey`, `isess encryption export` (helpful when moving a keychain-stored key to another computer, e.g. `isess encryption export | ssh other-mac 'isess encryption init --keychain --import-stdin'`), and `isess encryption reencrypt --old-identity-file <old.key>` for inspection, backup, and key rotation.
 - Remote `format.json` records `"encryption": "age"` so unconfigured machines fail closed instead of accidentally pushing plaintext.
@@ -138,7 +151,7 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 # automatically.
 ```
 
-Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.
+Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. `isess setup` detects every local agent directory (including sibling accounts such as `~/.claude.personal`) and writes these entries for you; non-interactively, pass `--source agent[/name]=path[,path...]` / `--local-source ...` (local-only, `sync = false`). `isess setup --help` (`isess help setup`) is the complete `config.toml` reference and agent setup guide.
 
 ## Architecture
 

@@ -220,7 +220,7 @@ func Default() Config {
 
 // Load reads config from path (or DefaultConfigPath if empty). If the file does
 // not exist, it returns defaults with a stable machine_id persisted in the data
-// directory so repeated runs without `init` still share one machine identity.
+// directory so repeated runs before `isess setup` still share one machine identity.
 func Load(path string) (Config, error) {
 	if path == "" {
 		path = DefaultConfigPath()

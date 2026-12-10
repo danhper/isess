@@ -21,6 +21,7 @@ import (
 func TestEncryptionCLIEndToEndWorkflow(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
+	isolateSetupEnv(t, tmp)
 	cfgPath := filepath.Join(tmp, "config.toml")
 	dbPath := filepath.Join(tmp, "index.db")
 	syncDir := filepath.Join(tmp, "sync")
@@ -38,7 +39,7 @@ func TestEncryptionCLIEndToEndWorkflow(t *testing.T) {
 	}
 
 	// 1. Initialize unencrypted sync folder and push 1 session.
-	if _, err := run("init", "--sync-folder", syncDir, "--machine-name", "mach-1"); err != nil {
+	if _, err := run("setup", "--yes", "--skip-skill", "--skip-index", "--skip-service", "--sync-folder", syncDir, "--machine-name", "mach-1"); err != nil {
 		t.Fatalf("init: %v", err)
 	}
 	cfg, err := config.Load(cfgPath)
@@ -263,8 +264,8 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 		skipTTYCheck: true,
 	}
 	flags := &appFlags{configPath: cfgPath, dbPath: dbPath}
-	if err := runSetupWizard(context.Background(), cmd, flags, deps); err != nil {
-		t.Fatalf("runSetupWizard(encrypted): %v\n%s", err, out.String())
+	if err := runSetup(context.Background(), cmd, flags, &setupOptions{}, deps); err != nil {
+		t.Fatalf("runSetup(encrypted): %v\n%s", err, out.String())
 	}
 
 	cfg, err := config.Load(cfgPath)
@@ -307,8 +308,8 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 	cmd2 := &cobra.Command{}
 	cmd2.SetOut(&out2)
 	cmd2.SetIn(strings.NewReader(answers2))
-	if err := runSetupWizard(context.Background(), cmd2, &appFlags{configPath: cfgPath2, dbPath: dbPath2}, deps); err != nil {
-		t.Fatalf("runSetupWizard(join encrypted): %v\n%s", err, out2.String())
+	if err := runSetup(context.Background(), cmd2, &appFlags{configPath: cfgPath2, dbPath: dbPath2}, &setupOptions{}, deps); err != nil {
+		t.Fatalf("runSetup(join encrypted): %v\n%s", err, out2.String())
 	}
 	if !strings.Contains(out2.String(), "Remote sync folder requires age encryption") {
 		t.Fatalf("expected auto-detection message for encrypted sync folder:\n%s", out2.String())
@@ -325,6 +326,7 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 func TestEncryptionCLIRefusesUnverifiedRecipientsByDefault(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
+	isolateSetupEnv(t, tmp)
 	cfgPath := filepath.Join(tmp, "config.toml")
 	dbPath := filepath.Join(tmp, "index.db")
 	syncDir := filepath.Join(tmp, "sync")
@@ -341,7 +343,7 @@ func TestEncryptionCLIRefusesUnverifiedRecipientsByDefault(t *testing.T) {
 		return buf.String(), err
 	}
 
-	if _, err := run("init", "--sync-folder", syncDir, "--machine-name", "mach-1"); err != nil {
+	if _, err := run("setup", "--yes", "--skip-skill", "--skip-index", "--skip-service", "--sync-folder", syncDir, "--machine-name", "mach-1"); err != nil {
 		t.Fatalf("init: %v", err)
 	}
 	cfg, err := config.Load(cfgPath)
