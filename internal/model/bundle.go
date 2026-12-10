@@ -321,6 +321,11 @@ func FromGraph(disc cmodel.Session, g *session.Graph, opts FlattenOptions) *Sess
 	if sess.Title == "" && firstHumanPrompt != "" {
 		sess.Title = deriveTitle(firstHumanPrompt)
 	}
+	if sess.WorkspacePath == "" && len(sess.FilesTouched) > 0 {
+		if inferred := inferWorkspaceFromFiles(sess.FilesTouched); inferred != "" {
+			sess.WorkspacePath = inferred
+		}
+	}
 	sess.RepoName = DeriveRepoName(sess.WorkspacePath)
 	sess.MessageCount = len(messages)
 
@@ -415,6 +420,59 @@ func DeriveRepoName(workspacePath string) string {
 		return ""
 	}
 	return base
+}
+
+// inferWorkspaceFromFiles infers a workspace directory from touched file paths
+// by finding the most frequently touched existing git repository root. Paths
+// inside agent metadata directories (~/.gemini, ~/.claude, etc.) are ignored.
+func inferWorkspaceFromFiles(files []string) string {
+	counts := make(map[string]int)
+	for _, raw := range files {
+		p := filepath.Clean(strings.TrimSpace(raw))
+		if !filepath.IsAbs(p) || isAgentMetaPath(p) {
+			continue
+		}
+		dir := p
+		if info, err := os.Stat(p); err != nil || !info.IsDir() {
+			dir = filepath.Dir(p)
+		}
+		if root := findGitRoot(dir); root != "" {
+			counts[root]++
+		}
+	}
+	best := ""
+	bestCount := 0
+	for root, n := range counts {
+		if n > bestCount || (n == bestCount && (best == "" || root < best)) {
+			best = root
+			bestCount = n
+		}
+	}
+	return best
+}
+
+func isAgentMetaPath(p string) bool {
+	slashed := filepath.ToSlash(p)
+	for _, marker := range []string{"/.gemini/", "/.claude/", "/.codex/", "/.cursor/"} {
+		if strings.Contains(slashed, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func findGitRoot(startDir string) string {
+	dir := filepath.Clean(startDir)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func parseGitRemoteSlug(configPath string) string {
