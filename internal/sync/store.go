@@ -1,6 +1,6 @@
 // Package sync implements cross-machine synchronization of normalized indexed
-// sessions using immutable delta segments, monthly compaction, an atomic
-// folder store, and optional client-side age encryption.
+// sessions using immutable delta segments, monthly compaction, atomic folder
+// and S3-compatible stores, and optional client-side age encryption.
 package sync
 
 import (

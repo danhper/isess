@@ -7,8 +7,10 @@ Index, full-text search, and sync coding-agent sessions from **Claude Code**, **
 ```sh
 go build -o isess ./cmd/isess
 
-# Initialize config (optionally pointing at a synced folder such as iCloud Drive, Syncthing, or Dropbox)
+# Initialize config (synced folder such as iCloud Drive, Syncthing, Dropbox — or an S3-compatible bucket)
 ./isess init --sync-folder "~/Library/Mobile Documents/com~apple~CloudDocs/isess"
+# Or S3 / Cloudflare R2 / MinIO / Backblaze B2:
+./isess init --sync-s3-bucket "my-isess-sessions" --sync-s3-prefix "isess" --sync-s3-region "us-east-1"
 
 # Incrementally index local sessions across all 4 agents
 ./isess index
@@ -58,6 +60,32 @@ systemctl --user restart isess && journalctl --user -u isess -f | grep 'pass '
 go tool pprof -sample_index=alloc_space -top ./isess http://127.0.0.1:6061/debug/pprof/allocs
 go tool pprof -top ./isess 'http://127.0.0.1:6061/debug/pprof/profile?seconds=60'
 ```
+
+## S3-Compatible Sync
+
+In addition to synced folders (`backend = "folder"`), `isess` supports syncing directly to Amazon S3 or any S3-compatible object storage (**Cloudflare R2**, **MinIO**, **Backblaze B2**, **DigitalOcean Spaces**, **Wasabi**, **Tigris**, **Garage**, **Ceph**, etc.):
+
+```toml
+[sync]
+backend           = "s3"
+compact_threshold = 25
+
+[sync.s3]
+bucket   = "my-isess-sessions"
+prefix   = "isess"                                     # optional key prefix within the bucket
+region   = "auto"                                      # e.g. us-east-1, eu-west-1, auto (R2/Tigris)
+endpoint = "https://<account>.r2.cloudflarestorage.com" # omit for AWS S3
+# force_path_style = true                              # defaults to true when endpoint is set, false for AWS S3
+profile  = "r2"                                        # reads ~/.aws/credentials and ~/.aws/config (including credential_process)
+# Or provide credentials directly (or via OS keychain / secret manager):
+# access_key_id             = "AKIA..."
+# secret_access_key_command = ["security", "find-generic-password", "-a", "isess", "-s", "isess-s3-secret", "-w"]
+# secret_access_key         = "..."
+```
+
+- **CLI setup**: `isess init --sync-s3-bucket my-bucket --sync-s3-endpoint https://<account>.r2.cloudflarestorage.com --sync-s3-region auto --sync-s3-profile r2` (or enter `s3://my-bucket/isess` in `isess setup`).
+- **Credentials precedence**: `ISESS_S3_ACCESS_KEY_ID` / `ISESS_S3_SECRET_ACCESS_KEY` (+ optional `ISESS_S3_SESSION_TOKEN`) → `[sync.s3]` `access_key_id` + `secret_access_key` / `secret_access_key_command` → `[sync.s3] profile` (`~/.aws/credentials` & `~/.aws/config`, including `credential_process`, `region`, and `endpoint_url`) → `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` → `AWS_PROFILE` / `[default]` profile. Explicit `isess` config/profile takes precedence over ambient `AWS_*` shell variables so work AWS sessions never interfere with personal sync.
+- **Encryption**: `[sync.encryption]` (`age`) works transparently on top of S3 just like folder sync — objects are encrypted client-side before upload (`*.jsonl.gz.age`).
 
 ## Sync Encryption (`age`)
 
@@ -117,5 +145,5 @@ Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `co
 - **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`).
 - **`internal/model/`** — Canonical normalized `Session`, `Message`, and `SessionBundle` types, content hashing, workspace/repo inference, and agent slug normalization.
 - **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
-- **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, an atomic folder store, and optional client-side `age` encryption + OS keychain helpers.
+- **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, atomic `folder` and pure-Go SigV4 `s3` (AWS S3 / R2 / MinIO / B2 / S3-compatible) stores, and optional client-side `age` encryption + OS keychain helpers.
 - **`internal/daemon/`** — Debounced `fsnotify` watcher + periodic sweep/sync loop + macOS `launchd` / Linux `systemd --user` service installer.
