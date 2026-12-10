@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,26 @@ type appFlags struct {
 // -ldflags "-X github.com/danhper/isess/internal/cli.Version=...".
 var Version = "dev"
 
+// version returns Version when set at build time, and otherwise falls back
+// to the module version embedded by the Go toolchain (e.g. for
+// `go install github.com/danhper/isess/cmd/isess@v0.1.0`).
+func version() string {
+	if Version != "dev" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return moduleVersion(info)
+	}
+	return Version
+}
+
+func moduleVersion(info *debug.BuildInfo) string {
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return v
+	}
+	return "dev"
+}
+
 // Execute builds and runs the root isess CLI command.
 func Execute() error {
 	return NewRootCmd().Execute()
@@ -44,7 +65,7 @@ func NewRootCmd() *cobra.Command {
 			"Get started with `isess setup` (interactive), or `isess setup --yes` to accept\n" +
 			"detected defaults non-interactively. `isess setup --help` is the complete setup,\n" +
 			"multi-account `[[index.sources]]`, sync, encryption, skill, and service guide.",
-		Version:       Version,
+		Version:       version(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
