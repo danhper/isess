@@ -72,19 +72,34 @@ func pathWithinDir(targetPath, dirPath string) bool {
 	if err != nil {
 		return false
 	}
-	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
-		absDir = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(absTarget); err == nil {
-		absTarget = resolved
-	} else if resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absTarget)); err == nil {
-		absTarget = filepath.Join(resolvedParent, filepath.Base(absTarget))
-	}
+	absDir = evalExistingSymlinks(absDir)
+	absTarget = evalExistingSymlinks(absTarget)
 	rel, err := filepath.Rel(absDir, absTarget)
 	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func evalExistingSymlinks(p string) string {
+	var tail []string
+	cur := p
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // ResolvedSource describes one concrete local agent store after applying

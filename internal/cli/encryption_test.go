@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/danhper/indexed-sessions/internal/config"
 	"github.com/danhper/indexed-sessions/internal/model"
 	"github.com/danhper/indexed-sessions/internal/store"
@@ -319,5 +320,112 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 	}
 	if cfg2.Sync.Encryption.Method != "age" || cfg2.Sync.Encryption.IdentityFile != cfg.Sync.Encryption.IdentityFile {
 		t.Fatalf("unexpected second machine encryption config: %+v", cfg2.Sync.Encryption)
+	}
+}
+
+func TestEncryptionCLIRefusesUnverifiedRecipientsByDefault(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	dbPath := filepath.Join(tmp, "index.db")
+	syncDir := filepath.Join(tmp, "sync")
+
+	run := func(args ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetIn(strings.NewReader(""))
+		full := append([]string{"--config", cfgPath, "--db", dbPath}, args...)
+		cmd.SetArgs(full)
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	if _, err := run("init", "--sync-folder", syncDir, "--machine-name", "mach-1"); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC).UnixMilli()
+	b := &model.SessionBundle{
+		V:         model.BundleVersion,
+		Op:        model.OpUpsert,
+		SessionID: "claude_code:guard-1",
+		Session: &model.Session{
+			ID:           "claude_code:guard-1",
+			Agent:        "claude_code",
+			NativeID:     "guard-1",
+			MachineID:    cfg.MachineID,
+			MachineName:  "mach-1",
+			Title:        "Do not lock out",
+			StartedAt:    now - 1000,
+			UpdatedAt:    now,
+			MessageCount: 1,
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "keep me readable", Timestamp: now},
+		},
+	}
+	b.Session.ContentHash = model.ComputeHash(b)
+	if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	if _, err := run("sync", "--push-only"); err != nil {
+		t.Fatalf("plaintext push: %v", err)
+	}
+
+	// Configure encryption with a recipient that does NOT match the local key.
+	otherID, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("encryption", "init", "--recipient", otherID.Recipient().String()); err != nil {
+		t.Fatalf("encryption init: %v", err)
+	}
+
+	// `isess encryption migrate` must refuse by default and preserve plaintext.
+	if _, err := run("encryption", "migrate"); err == nil || !strings.Contains(err.Error(), "allow-unverified-recipients") {
+		t.Fatalf("expected migrate to refuse unverified recipients, got: %v", err)
+	}
+	raw, err := folder.New(syncDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insp, err := agecrypt.InspectStore(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(insp.PlaintextKeys) != 1 || len(insp.EncryptedKeys) != 0 {
+		t.Fatalf("expected plaintext preserved after refused migrate, got %+v", insp)
+	}
+
+	// Re-init without explicit --recipient (derives local pubkey), migrate cleanly.
+	if _, err := run("encryption", "init"); err != nil {
+		t.Fatalf("encryption init self: %v", err)
+	}
+	if _, err := run("encryption", "migrate"); err != nil {
+		t.Fatalf("migrate with self recipient: %v", err)
+	}
+
+	// Switch to wrong recipient list again -> `isess encryption reencrypt` must refuse by default.
+	if _, err := run("encryption", "init", "--recipient", otherID.Recipient().String()); err != nil {
+		t.Fatalf("encryption init wrong recipient: %v", err)
+	}
+	if _, err := run("encryption", "reencrypt"); err == nil || !strings.Contains(err.Error(), "allow-unverified-recipients") {
+		t.Fatalf("expected reencrypt to refuse unverified recipients, got: %v", err)
+	}
+
+	// Explicit --allow-unverified-recipients overrides the safety guard.
+	if out, err := run("encryption", "reencrypt", "--allow-unverified-recipients"); err != nil || !strings.Contains(out, "Re-encrypted 1 object(s)") {
+		t.Fatalf("expected reencrypt --allow-unverified-recipients to succeed, err=%v out=%s", err, out)
 	}
 }

@@ -192,8 +192,9 @@ func InspectStore(ctx context.Context, raw isync.SyncStore) (StoreInspection, er
 
 // MigrateOptions configures Migrate and Reencrypt operations.
 type MigrateOptions struct {
-	DryRun        bool
-	OldIdentities []age.Identity // optional extra identities for decrypting existing ciphertext during rotation
+	DryRun                    bool
+	OldIdentities             []age.Identity // optional extra identities for decrypting existing ciphertext during rotation
+	AllowUnverifiedRecipients bool           // allow migrating/re-encrypting even when the local identity is not in Recipients (skips decryption verification)
 }
 
 // MigrateReport summarizes a Migrate or Reencrypt run.
@@ -210,13 +211,20 @@ type MigrateReport struct {
 }
 
 // Migrate encrypts all existing plaintext *.jsonl.gz objects across all machines
-// in raw into *.jsonl.gz.age, verifies decryption (when self-decryptable), removes
-// the plaintext originals, and updates format.json to {"version":1,"encryption":"age"}.
+// in raw into *.jsonl.gz.age, verifies decryption before deleting plaintext
+// originals, and updates format.json to {"version":1,"encryption":"age"}.
+// Unless opts.AllowUnverifiedRecipients is set, Migrate refuses to proceed if
+// the local identity in keySet cannot decrypt ciphertext for keySet.Recipients.
 func Migrate(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts MigrateOptions) (MigrateReport, error) {
 	var rep MigrateReport
 	rep.DryRun = opts.DryRun
 	if raw == nil || keySet == nil || len(keySet.Recipients) == 0 {
 		return rep, errors.New("raw store and keySet with recipients are required")
+	}
+
+	verifySelf := keySet.CanSelfDecrypt()
+	if !verifySelf && !opts.AllowUnverifiedRecipients {
+		return rep, errors.New("configured local identity is not among recipients; refusing to migrate and delete plaintext without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
 	}
 
 	insp, err := InspectStore(ctx, raw)
@@ -225,8 +233,6 @@ func Migrate(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts Migr
 	}
 	rep.PlaintextFound = len(insp.PlaintextKeys)
 	rep.EncryptedFound = len(insp.EncryptedKeys)
-
-	verifySelf := keySet.CanSelfDecrypt()
 
 	for _, plainKey := range insp.PlaintextKeys {
 		if ctx.Err() != nil {
@@ -316,11 +322,18 @@ func Migrate(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts Migr
 // plus any opts.OldIdentities) and re-encrypts them to keySet.Recipients, then
 // also migrates any stray plaintext *.jsonl.gz objects and ensures format.json
 // declares encryption = "age".
+// Unless opts.AllowUnverifiedRecipients is set, Reencrypt refuses to proceed if
+// the local identity in keySet cannot decrypt ciphertext for keySet.Recipients.
 func Reencrypt(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts MigrateOptions) (MigrateReport, error) {
 	var rep MigrateReport
 	rep.DryRun = opts.DryRun
 	if raw == nil || keySet == nil || len(keySet.Recipients) == 0 {
 		return rep, errors.New("raw store and keySet with recipients are required")
+	}
+
+	verifyNew := keySet.CanSelfDecrypt()
+	if !verifyNew && !opts.AllowUnverifiedRecipients {
+		return rep, errors.New("configured local identity is not among recipients; refusing to overwrite encrypted archives without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
 	}
 
 	insp, err := InspectStore(ctx, raw)
@@ -336,7 +349,6 @@ func Reencrypt(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts Mi
 	if len(decryptIDs) == 0 && len(insp.EncryptedKeys) > 0 {
 		return rep, errors.New("at least one identity is required to decrypt existing objects")
 	}
-	verifyNew := keySet.CanSelfDecrypt()
 
 	for _, encKey := range insp.EncryptedKeys {
 		if ctx.Err() != nil {
@@ -379,6 +391,19 @@ func Reencrypt(ctx context.Context, raw isync.SyncStore, keySet *KeySet, opts Mi
 			continue
 		}
 		rep.BytesWritten += int64(len(newCipher))
+
+		if verifyNew {
+			written, err := raw.Get(ctx, encKey)
+			if err != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("read-back %s: %v", encKey, err))
+				continue
+			}
+			roundTrip, err := Decrypt(written, keySet.Identities...)
+			if err != nil || !bytes.Equal(roundTrip, plainBytes) {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("verify written %s: %v", encKey, err))
+				continue
+			}
+		}
 		rep.ObjectsReencrypted++
 	}
 

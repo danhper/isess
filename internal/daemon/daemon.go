@@ -76,16 +76,83 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	}
 	defer st.Close()
 
-	var syncEng *isync.Engine
-	if cfg.Sync.Backend != "" {
-		syncEng, err = backend.NewEngine(ctx, cfg, st)
-		if err != nil {
-			return fmt.Errorf("initializing sync engine: %w", err)
+	logf := func(format string, args ...any) {
+		fmt.Fprintf(logOut, "%s [isess] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
+	}
+
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		return fmt.Errorf("creating fsnotify watcher: %w", err)
+	}
+	defer watcher.Close()
+
+	watched := watchDirectories(cfg)
+	watchCount := 0
+	for _, dir := range watched {
+		if err := addWatchTree(watcher, dir, 3); err == nil {
+			watchCount++
 		}
 	}
 
-	logf := func(format string, args ...any) {
-		fmt.Fprintf(logOut, "%s [isess] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
+	syncEnabled := strings.TrimSpace(cfg.Sync.Backend) != ""
+	syncRoot := ""
+	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
+		syncRoot = filepath.Clean(cfg.Sync.FolderPath)
+	}
+
+	sweepInterval := cfg.SweepInterval()
+	if sweepInterval <= 0 {
+		sweepInterval = 180 * time.Second
+	}
+	syncInterval := cfg.SyncInterval()
+	if syncInterval <= 0 {
+		syncInterval = 180 * time.Second
+	}
+	debounce := cfg.DebounceDuration()
+	if debounce <= 0 {
+		debounce = 5 * time.Second
+	}
+
+	retryCooldown := 30 * time.Second
+	if syncInterval < retryCooldown {
+		retryCooldown = syncInterval
+	}
+
+	var syncEng *isync.Engine
+	var lastSyncInitErr string
+	var lastSyncInitAttempt time.Time
+	ensureSyncEngine := func(forceRetry bool) *isync.Engine {
+		if !syncEnabled {
+			return nil
+		}
+		if syncEng != nil {
+			return syncEng
+		}
+		if !forceRetry && !lastSyncInitAttempt.IsZero() && time.Since(lastSyncInitAttempt) < retryCooldown {
+			return nil
+		}
+		lastSyncInitAttempt = time.Now()
+		eng, err := backend.NewEngine(ctx, cfg, st)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			msg := err.Error()
+			if msg != lastSyncInitErr {
+				logf("sync engine unavailable (local indexing continues; will retry): %v", err)
+				lastSyncInitErr = msg
+			}
+			return nil
+		}
+		syncEng = eng
+		if syncRoot != "" {
+			_ = addWatchTree(watcher, syncRoot, 3)
+		}
+		if lastSyncInitErr != "" {
+			logf("sync engine initialized; resuming sync")
+			lastSyncInitErr = ""
+		}
+		return syncEng
 	}
 
 	writeLockPath := filepath.Join(dataDir, "write.lock")
@@ -107,8 +174,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 	}
 
-	runSync := func() {
-		if syncEng == nil {
+	runSync := func(forceRetry bool) {
+		eng := ensureSyncEngine(forceRetry)
+		if eng == nil {
 			return
 		}
 		lk, err := AcquireLock(writeLockPath, false)
@@ -118,7 +186,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 		defer lk.Release()
 
-		rep, err := syncEng.Sync(ctx)
+		rep, err := eng.Sync(ctx)
 		if err != nil {
 			logf("sync error: %v", err)
 			return
@@ -130,19 +198,6 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 	}
 
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return fmt.Errorf("creating fsnotify watcher: %w", err)
-	}
-	defer watcher.Close()
-
-	watched := watchDirectories(cfg)
-	watchCount := 0
-	for _, dir := range watched {
-		if err := addWatchTree(watcher, dir, 3); err == nil {
-			watchCount++
-		}
-	}
 	encLabel := cfg.Sync.Encryption.Method
 	if encLabel == "" {
 		encLabel = "none"
@@ -152,24 +207,18 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 
 	// Initial catch-up pass on startup.
 	runIndex()
-	runSync()
+	runSync(true)
 
-	sweepTicker := time.NewTicker(cfg.SweepInterval())
+	sweepTicker := time.NewTicker(sweepInterval)
 	defer sweepTicker.Stop()
 
-	syncTicker := time.NewTicker(cfg.SyncInterval())
+	syncTicker := time.NewTicker(syncInterval)
 	defer syncTicker.Stop()
 
 	var indexTimer *time.Timer
 	var indexC <-chan time.Time
 	var pullTimer *time.Timer
 	var pullC <-chan time.Time
-
-	debounce := cfg.DebounceDuration()
-	syncRoot := ""
-	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
-		syncRoot = filepath.Clean(cfg.Sync.FolderPath)
-	}
 
 	scheduleIndex := func() {
 		if indexTimer == nil {
@@ -180,7 +229,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 	}
 	schedulePull := func() {
-		if syncEng == nil {
+		if !syncEnabled {
 			return
 		}
 		if pullTimer == nil {
@@ -229,13 +278,13 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		case <-pullC:
 			pullC = nil
 			pullTimer = nil
-			runSync()
+			runSync(false)
 
 		case <-sweepTicker.C:
 			runIndex()
 
 		case <-syncTicker.C:
-			runSync()
+			runSync(true)
 		}
 	}
 }

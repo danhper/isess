@@ -69,8 +69,8 @@ func (k *KeySet) DerivedRecipientStrings() []string {
 	return out
 }
 
-// CanSelfDecrypt reports whether at least one configured Identity corresponds to
-// one of the configured Recipients.
+// CanSelfDecrypt reports whether at least one configured Identity can decrypt
+// ciphertext encrypted to the configured Recipients.
 func (k *KeySet) CanSelfDecrypt() bool {
 	if len(k.Identities) == 0 || len(k.Recipients) == 0 {
 		return false
@@ -84,7 +84,16 @@ func (k *KeySet) CanSelfDecrypt() bool {
 			return true
 		}
 	}
-	return false
+	// Fallback to a real encrypt/decrypt probe in case a recipient's text form
+	// differs (for example, SSH public keys with trailing comments) or an
+	// identity type cannot derive a canonical recipient string.
+	probe := []byte("isess-self-decrypt-check")
+	ct, err := Encrypt(probe, k.Recipients...)
+	if err != nil {
+		return false
+	}
+	pt, err := Decrypt(ct, k.Identities...)
+	return err == nil && bytes.Equal(pt, probe)
 }
 
 // GenerateIdentityFile creates a new X25519 age key file at path with 0600 permissions.
