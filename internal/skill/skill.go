@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/danhper/indexed-sessions/internal/config"
+	"github.com/danhper/indexed-sessions/sessions/agytranscript"
 	"github.com/danhper/indexed-sessions/sessions/vendors"
 	"github.com/danhper/indexed-sessions/skills"
 )
@@ -201,6 +202,10 @@ func (m *Manager) Targets() []Target {
 					base := filepath.Base(p)
 					if (base == "antigravity" || base == "antigravity-cli") && filepath.Base(filepath.Dir(p)) == ".gemini" {
 						skillsParent = filepath.Join(filepath.Dir(p), "config")
+					} else if base == agytranscript.OrcaContainerName {
+						// Orca's agy-sessions holds one root per session; there is no
+						// shared skills directory to install into.
+						continue
 					} else {
 						skillsParent = p
 					}

@@ -250,10 +250,12 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			if !ok {
 				return nil
 			}
-			// If a new directory appeared (e.g. ~/.codex/sessions/2026/12/10), watch it too.
+			// If a new directory appeared (e.g. ~/.codex/sessions/2026/12/10 or a
+			// new Orca agy-sessions/<hash> root), watch it and anything already
+			// created beneath it, since nested dirs may exist before we see the event.
 			if ev.Op&fsnotify.Create != 0 {
 				if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
-					_ = watcher.Add(ev.Name)
+					_ = addWatchTree(watcher, ev.Name, 3)
 				}
 			}
 			if syncRoot != "" && strings.HasPrefix(filepath.Clean(ev.Name), syncRoot) {
