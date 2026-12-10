@@ -266,6 +266,7 @@ func TestManagerMultiAccountSources(t *testing.T) {
 			{Agent: "antigravity", Name: "work", Paths: []string{
 				filepath.Join(home, ".gemini", "antigravity"),
 				filepath.Join(home, ".gemini", "antigravity-cli"),
+				filepath.Join(home, ".config", "orca", "agy-sessions", "deadbeef"),
 			}},
 		},
 	}
