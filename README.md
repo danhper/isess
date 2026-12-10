@@ -41,6 +41,8 @@ go build -o isess ./cmd/isess
 # Run background auto-indexer + sync daemon (or install macOS launchd / Linux systemd user service)
 ./isess daemon
 ./isess service install
+./isess service restart
+./isess service status
 ```
 
 ## Sync Encryption (`age`)
