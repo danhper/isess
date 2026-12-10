@@ -207,7 +207,15 @@ func (s ResolvedSource) WatchDirs() []string {
 			addDirOrParent(p, filepath.Dir(p))
 		}
 	case vendors.Antigravity:
+		// Watch containers (Orca agy-sessions) themselves so new per-session
+		// roots are noticed, plus every root currently inside them.
+		roots := append([]string(nil), s.AntigravityRoots...)
 		for _, r := range s.AntigravityRoots {
+			if agytranscript.IsContainer(r) {
+				roots = append(roots, agytranscript.ExpandRoots([]string{r})...)
+			}
+		}
+		for _, r := range roots {
 			if info, err := os.Stat(r); err == nil && info.IsDir() {
 				dirs = append(dirs, r)
 			}

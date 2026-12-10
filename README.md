@@ -89,6 +89,9 @@ paths = ["~/.claude.personal"]
 agent = "antigravity"
 name  = "work"
 paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
+# Orca runs each Antigravity session in its own ~/.config/orca/agy-sessions/<hash>
+# root; list the agy-sessions directory itself and new sessions are picked up
+# automatically.
 ```
 
 Each entry accepts `paths = [...]` (or single-path shorthand `path = "..."`). When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. Run `isess setup` for a guided interactive setup wizard that detects all local agents, or `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and agent setup guide.

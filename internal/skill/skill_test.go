@@ -319,3 +319,24 @@ func TestManagerMultiAccountSources(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerOrcaAgyContainerSharesGeminiTarget(t *testing.T) {
+	home := t.TempDir()
+	container := filepath.Join(home, ".config", "orca", "agy-sessions")
+	if err := os.MkdirAll(container, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{
+		HomeDir: home,
+		Getenv:  func(string) string { return "" },
+		GOOS:    "linux",
+		Content: []byte("# skill\n"),
+		Sources: []config.SourceConfig{
+			{Agent: "antigravity", Paths: []string{filepath.Join(home, ".gemini", "antigravity"), container}},
+		},
+	}
+	targets := mgr.Targets()
+	if len(targets) != 1 || targets[0].SkillFile != filepath.Join(home, ".gemini", "config", "skills", "isess", "SKILL.md") {
+		t.Fatalf("expected only the ~/.gemini/config target, got %+v", targets)
+	}
+}
