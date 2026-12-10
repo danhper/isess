@@ -25,6 +25,10 @@ type appFlags struct {
 	dbPath     string
 }
 
+// Version is the isess version, overridden at build time via
+// -ldflags "-X github.com/danhper/isess/internal/cli.Version=...".
+var Version = "dev"
+
 // Execute builds and runs the root isess CLI command.
 func Execute() error {
 	return NewRootCmd().Execute()
@@ -42,6 +46,7 @@ func NewRootCmd() *cobra.Command {
 			"Run `isess setup` for an interactive walkthrough, or `isess setup --help`\n" +
 			"(`isess help setup`) for the complete setup, multi-account `[[index.sources]]`,\n" +
 			"sync, skill, and daemon guide.",
+		Version:       Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
