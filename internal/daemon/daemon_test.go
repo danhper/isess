@@ -53,6 +53,42 @@ func writeMinimalClaudeTranscript(t *testing.T, claudeRoot, sessionID, prompt st
 	}
 }
 
+type testDaemon struct {
+	logs  *lockedBuffer
+	errCh chan error
+}
+
+// startDaemon runs daemon.Run in the background. If the test fails, the daemon
+// logs are dumped so CI failures are diagnosable.
+func startDaemon(t *testing.T, ctx context.Context, cfg config.Config) *testDaemon {
+	t.Helper()
+	d := &testDaemon{logs: &lockedBuffer{}, errCh: make(chan error, 1)}
+	go func() {
+		d.errCh <- daemon.Run(ctx, cfg, d.logs)
+	}()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("daemon logs:\n%s", d.logs.String())
+		}
+	})
+	return d
+}
+
+// wait polls cond, failing immediately if the daemon exits early.
+func (d *testDaemon) wait(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+	t.Helper()
+	waitForCondition(t, timeout, desc, func() bool {
+		select {
+		case err := <-d.errCh:
+			t.Fatalf("daemon exited prematurely while waiting for %s: %v", desc, err)
+		default:
+		}
+		return cond()
+	})
+}
+
+// Timeouts are generous because shared CI runners (notably macOS) can be slow;
+// passing runs return as soon as the condition holds.
 func waitForCondition(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -114,23 +150,14 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var logs lockedBuffer
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- daemon.Run(ctx, cfg, &logs)
-	}()
+	d := startDaemon(t, ctx, cfg)
 
 	// 1. Daemon must stay alive, log sync unavailability, and index local sessions immediately.
-	waitForCondition(t, 5*time.Second, "sync unavailable log", func() bool {
-		select {
-		case err := <-errCh:
-			t.Fatalf("daemon exited prematurely when sync keys failed to load: %v\nlogs:\n%s", err, logs.String())
-		default:
-		}
-		return strings.Contains(logs.String(), "sync engine unavailable")
+	d.wait(t, 20*time.Second, "sync unavailable log", func() bool {
+		return strings.Contains(d.logs.String(), "sync engine unavailable")
 	})
 
-	waitForCondition(t, 5*time.Second, "initial local session indexed", func() bool {
+	d.wait(t, 20*time.Second, "initial local session indexed", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -142,7 +169,7 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 
 	// 2. While keys remain unavailable, new local sessions must still be indexed by the daemon.
 	writeMinimalClaudeTranscript(t, claudeRoot, "22222222-2222-2222-2222-222222222222", "second session indexed offline")
-	waitForCondition(t, 5*time.Second, "second local session indexed while sync unavailable", func() bool {
+	d.wait(t, 20*time.Second, "second local session indexed while sync unavailable", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -174,22 +201,29 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waitForCondition(t, 5*time.Second, "sync engine recovery and encrypted push", func() bool {
-		insp, err := agecrypt.InspectStore(context.Background(), raw)
-		if err != nil {
+	var lastInsp agecrypt.StoreInspection
+	var lastInspErr error
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last sync store inspection: %+v (err=%v)", lastInsp, lastInspErr)
+		}
+	})
+	d.wait(t, 20*time.Second, "sync engine recovery and encrypted push", func() bool {
+		lastInsp, lastInspErr = agecrypt.InspectStore(context.Background(), raw)
+		if lastInspErr != nil {
 			return false
 		}
-		return insp.HasFormat && insp.Format.Encryption == "age" && len(insp.EncryptedKeys) == 1 && len(insp.PlaintextKeys) == 0
+		return lastInsp.HasFormat && lastInsp.Format.Encryption == "age" && len(lastInsp.EncryptedKeys) == 1 && len(lastInsp.PlaintextKeys) == 0
 	})
 
-	if !strings.Contains(logs.String(), "sync engine initialized; resuming sync") {
-		t.Fatalf("expected recovery log line, got:\n%s", logs.String())
+	if !strings.Contains(d.logs.String(), "sync engine initialized; resuming sync") {
+		t.Fatalf("expected recovery log line, got:\n%s", d.logs.String())
 	}
 
 	// 4. Clean shutdown on context cancellation.
 	cancel()
 	select {
-	case err := <-errCh:
+	case err := <-d.errCh:
 		if err != nil {
 			t.Fatalf("daemon returned error on shutdown: %v", err)
 		}
@@ -223,14 +257,10 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var logs lockedBuffer
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- daemon.Run(ctx, cfg, &logs)
-	}()
+	d := startDaemon(t, ctx, cfg)
 
-	waitForCondition(t, 5*time.Second, "daemon started", func() bool {
-		return strings.Contains(logs.String(), "daemon started")
+	d.wait(t, 20*time.Second, "daemon started", func() bool {
+		return strings.Contains(d.logs.String(), "daemon started")
 	})
 
 	// Simulate Orca creating a brand-new per-session root with nested brain/<id>/.system_generated/logs
@@ -245,7 +275,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waitForCondition(t, 5*time.Second, "initial Orca session indexed via fsnotify", func() bool {
+	d.wait(t, 20*time.Second, "initial Orca session indexed via fsnotify", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -262,7 +292,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waitForCondition(t, 5*time.Second, "follow-up Orca turn indexed via fsnotify", func() bool {
+	d.wait(t, 20*time.Second, "follow-up Orca turn indexed via fsnotify", func() bool {
 		st, err := store.Open(cfg.DBPath)
 		if err != nil {
 			return false
@@ -274,7 +304,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 
 	cancel()
 	select {
-	case err := <-errCh:
+	case err := <-d.errCh:
 		if err != nil {
 			t.Fatalf("daemon returned error on shutdown: %v", err)
 		}

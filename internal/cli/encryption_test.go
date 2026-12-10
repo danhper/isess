@@ -295,13 +295,13 @@ func TestSetupWizardWithEncryption(t *testing.T) {
 	cfgPath2 := filepath.Join(home, "config2.toml")
 	dbPath2 := filepath.Join(home, "index2.db")
 	answers2 := strings.Join([]string{
-		"enc-desktop",                  // 1. Machine name
-		syncDir,                        // 2. Sync folder (auto-detects age!)
+		"enc-desktop",                    // 1. Machine name
+		syncDir,                          // 2. Sync folder (auto-detects age!)
 		cfg.Sync.Encryption.IdentityFile, // 2b. Existing key path (no yes/no prompt since remote requires age)
-		"n",                            // 3. Add an agent source directory? -> n
-		"n",                            // 4. Install skill? -> n
-		"n",                            // 5. Index now? -> n
-		"n",                            // 6. Install background service? -> n
+		"n",                              // 3. Add an agent source directory? -> n
+		"n",                              // 4. Install skill? -> n
+		"n",                              // 5. Index now? -> n
+		"n",                              // 6. Install background service? -> n
 	}, "\n") + "\n"
 
 	var out2 bytes.Buffer

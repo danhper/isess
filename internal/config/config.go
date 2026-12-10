@@ -95,9 +95,9 @@ type SyncConfig struct {
 
 // DaemonConfig controls background watching and periodic sync.
 type DaemonConfig struct {
-	DebounceSeconds     int `toml:"debounce_seconds"`      // default 5
-	SweepIntervalSec    int `toml:"sweep_interval_sec"`    // default 180 (3m)
-	SyncIntervalSec     int `toml:"sync_interval_sec"`     // default 180 (3m)
+	DebounceSeconds  int `toml:"debounce_seconds"`   // default 5
+	SweepIntervalSec int `toml:"sweep_interval_sec"` // default 180 (3m)
+	SyncIntervalSec  int `toml:"sync_interval_sec"`  // default 180 (3m)
 }
 
 // DefaultConfigPath returns ~/.config/isess/config.toml (or ISESS_CONFIG).

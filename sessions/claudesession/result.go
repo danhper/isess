@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/danhper/isess/sessions/gitevidence"
 	"github.com/danhper/isess/sessions/claudetranscript"
+	"github.com/danhper/isess/sessions/gitevidence"
 	"github.com/danhper/isess/sessions/session"
 )
 
