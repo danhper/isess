@@ -931,7 +931,7 @@ func normalizeAgentFilter(a string) string {
 		return "codex"
 	case "cursor":
 		return "cursor"
-	case "agy", "antigravity":
+	case "agy", "antigravity", "gemini":
 		return "antigravity"
 	default:
 		return strings.ToLower(strings.TrimSpace(a))

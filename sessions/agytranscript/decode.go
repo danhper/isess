@@ -226,15 +226,25 @@ func OrcaContainerDirs(home, goos string, getenv func(string) string) []string {
 		return []string{filepath.Join(home, "Library", "Application Support", "orca", OrcaContainerName)}
 	}
 	var out []string
-	if getenv != nil {
-		if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
-			out = append(out, filepath.Join(xdg, "orca", OrcaContainerName))
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
 		}
 	}
-	return append(out,
-		filepath.Join(home, ".local", "share", "orca", OrcaContainerName),
-		filepath.Join(home, ".config", "orca", OrcaContainerName),
-	)
+	if getenv != nil {
+		if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
+			add(filepath.Join(xdg, "orca", OrcaContainerName))
+		}
+		if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
+			add(filepath.Join(xdg, "orca", OrcaContainerName))
+		}
+	}
+	add(filepath.Join(home, ".local", "share", "orca", OrcaContainerName))
+	add(filepath.Join(home, ".config", "orca", OrcaContainerName))
+	return out
 }
 
 // DefaultRoots returns candidate Antigravity roots that exist on disk. Orca

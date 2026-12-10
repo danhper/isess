@@ -197,3 +197,88 @@ func TestDaemonContinuesLocalIndexingWhenSyncKeysFailAndRecovers(t *testing.T) {
 		t.Fatalf("timed out waiting for daemon shutdown")
 	}
 }
+
+func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
+	tmp := t.TempDir()
+	container := filepath.Join(tmp, "orca", "agy-sessions")
+	if err := os.MkdirAll(container, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.MachineID = "mach-agy-watch"
+	cfg.MachineName = "agy-watch"
+	cfg.DBPath = filepath.Join(tmp, "data", "index.db")
+	cfg.Index.Agents = []string{"antigravity"}
+	cfg.Index.Sources = []config.SourceConfig{
+		{Agent: "antigravity", Name: "default", Paths: []string{container}},
+	}
+	// Long sweep interval so indexing MUST be triggered by fsnotify, not the periodic sweep.
+	cfg.Daemon = config.DaemonConfig{
+		DebounceSeconds:  1,
+		SweepIntervalSec: 3600,
+		SyncIntervalSec:  3600,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs lockedBuffer
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- daemon.Run(ctx, cfg, &logs)
+	}()
+
+	waitForCondition(t, 5*time.Second, "daemon started", func() bool {
+		return strings.Contains(logs.String(), "daemon started")
+	})
+
+	// Simulate Orca creating a brand-new per-session root with nested brain/<id>/.system_generated/logs
+	// already in place before fsnotify delivers the <hash> create event.
+	logsDir := filepath.Join(container, "newhash", "brain", "conv-orca-live", ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	turn1 := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:00:00Z","content":"<USER_REQUEST>\norca live turn one\n</USER_REQUEST>"}` + "\n"
+	if err := os.WriteFile(txPath, []byte(turn1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForCondition(t, 5*time.Second, "initial Orca session indexed via fsnotify", func() bool {
+		st, err := store.Open(cfg.DBPath)
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		hits, err := st.Search(context.Background(), store.SearchQuery{Query: "orca live turn one"})
+		return err == nil && len(hits) == 1
+	})
+
+	// Appending a second turn directly inside logs/transcript.jsonl must also trigger fsnotify
+	// (proving logs/ at depth 4 under <hash> was actually added to the watcher).
+	turn2 := turn1 + `{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:01:00Z","content":"<USER_REQUEST>\norca live turn two\n</USER_REQUEST>"}` + "\n"
+	if err := os.WriteFile(txPath, []byte(turn2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForCondition(t, 5*time.Second, "follow-up Orca turn indexed via fsnotify", func() bool {
+		st, err := store.Open(cfg.DBPath)
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		hits, err := st.Search(context.Background(), store.SearchQuery{Query: "orca live turn two"})
+		return err == nil && len(hits) == 1
+	})
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("daemon returned error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for daemon shutdown")
+	}
+}

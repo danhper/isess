@@ -3,6 +3,7 @@
 package agysession
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -122,16 +123,23 @@ func Build(tx *agytranscript.Transcript) (*session.Graph, *Report, error) {
 			inputOrd++
 			uid := ns.Mint("user_input", stepKey)
 			origin := session.OriginHuman
+			kind := session.KindPrompt
 			if strings.EqualFold(step.Source, "system") {
 				origin = session.OriginSystem
+				kind = session.KindOther
+			}
+			text, hadWrapper := cleanUserInput(step.Content)
+			if hadWrapper && text == "" {
+				origin = session.OriginSystem
+				kind = session.KindOther
 			}
 			g.UserInputs = append(g.UserInputs, session.UserInput{
 				ID:          uid,
 				SessionID:   sessionID,
 				Ordinal:     inputOrd,
-				Text:        step.Content,
+				Text:        text,
 				TriggeredAt: ts,
-				Kind:        session.KindPrompt,
+				Kind:        kind,
 				Origin:      origin,
 				Metadata:    json.RawMessage(`{}`),
 			})
@@ -167,7 +175,7 @@ func Build(tx *agytranscript.Transcript) (*session.Graph, *Report, error) {
 				m := step.Model
 				modelPtr = &m
 			}
-			total := step.InputTokens + step.OutputTokens
+			total := step.InputTokens + step.OutputTokens + step.CacheReadTokens
 			basis := session.TokenBasisUnknown
 			if step.InputTokens > 0 || step.OutputTokens > 0 || step.CacheReadTokens > 0 {
 				basis = session.TokenBasisReported
@@ -210,17 +218,18 @@ func Build(tx *agytranscript.Transcript) (*session.Graph, *Report, error) {
 
 			for tcIdx, tc := range step.ToolCalls {
 				tuID := ns.Mint("tool_use", fmt.Sprintf("%s-tc-%d", stepKey, tcIdx))
-				verb := classifyToolVerb(tc.Name)
-				rawArgs := tc.Args
-				if len(rawArgs) == 0 {
-					rawArgs = json.RawMessage(`{}`)
+				name := strings.TrimSpace(tc.Name)
+				if name == "" {
+					name = "unknown"
 				}
+				verb := classifyToolVerb(name)
+				rawArgs := normalizeToolArgs(tc.Args)
 				tu := session.ToolUse{
 					ID:                tuID,
 					SessionID:         sessionID,
 					UserInputID:       uid,
 					ModelInvocationID: invID,
-					Name:              tc.Name,
+					Name:              name,
 					Verb:              verb,
 					Input:             rawArgs,
 					Status:            session.StatusNoResult,
@@ -273,12 +282,12 @@ func Build(tx *agytranscript.Transcript) (*session.Graph, *Report, error) {
 				Status:      status,
 				Timestamp:   ts,
 			}
-			if step.Content != "" {
+			if content := cleanToolOutput(step.Content); content != "" {
 				if status == session.StatusError {
-					errText := step.Content
+					errText := content
 					tr.ErrorText = &errText
 				} else {
-					outText := step.Content
+					outText := content
 					tr.OutputText = &outText
 				}
 			}
@@ -336,4 +345,131 @@ func extractFilePath(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+// agyMetadataTags are XML blocks Antigravity appends/prepends around
+// <USER_REQUEST> in USER_INPUT transcript steps.
+var agyMetadataTags = []string{
+	"ADDITIONAL_METADATA",
+	"USER_SETTINGS_CHANGE",
+}
+
+// cleanUserInput unwraps Antigravity's <USER_REQUEST> envelope and strips
+// outer metadata/settings XML blocks while leaving plain prompts intact.
+func cleanUserInput(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return raw, false
+	}
+
+	hadWrapper := false
+	// Repeatedly strip outer metadata blocks from the start or end so tags
+	// inside the user's actual request text are never touched.
+	for {
+		stripped := false
+		for _, tag := range agyMetadataTags {
+			openTag := "<" + tag + ">"
+			closeTag := "</" + tag + ">"
+			if strings.HasPrefix(s, openTag) {
+				if end := strings.Index(s, closeTag); end >= 0 {
+					s = strings.TrimSpace(s[end+len(closeTag):])
+					hadWrapper = true
+					stripped = true
+					continue
+				}
+			}
+			if strings.HasSuffix(s, closeTag) {
+				if start := strings.LastIndex(s, openTag); start >= 0 {
+					s = strings.TrimSpace(s[:start])
+					hadWrapper = true
+					stripped = true
+					continue
+				}
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+
+	const reqOpen = "<USER_REQUEST>"
+	const reqClose = "</USER_REQUEST>"
+	if strings.HasPrefix(s, reqOpen) && strings.HasSuffix(s, reqClose) {
+		s = strings.TrimSpace(s[len(reqOpen) : len(s)-len(reqClose)])
+		hadWrapper = true
+	}
+
+	if !hadWrapper {
+		return raw, false
+	}
+	return s, true
+}
+
+// normalizeToolArgs unwraps Antigravity's double-encoded tool call arguments.
+// In agy transcript.jsonl, args is a JSON object whose values are JSON-encoded
+// strings (e.g. {"Path":"\"/repo/a.go\"","WaitMsBeforeAsync":"5000"}). Plain
+// JSON objects are returned unchanged.
+func normalizeToolArgs(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return json.RawMessage(`{}`)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
+		return trimmed
+	}
+
+	decoded := make(map[string]json.RawMessage, len(obj))
+	allJSONStrings := true
+	anyChanged := false
+	for k, v := range obj {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			allJSONStrings = false
+			continue
+		}
+		inner := bytes.TrimSpace([]byte(s))
+		if len(inner) > 0 && json.Valid(inner) {
+			decoded[k] = inner
+		} else {
+			allJSONStrings = false
+		}
+	}
+
+	out := make(map[string]json.RawMessage, len(obj))
+	for k, v := range obj {
+		if inner, ok := decoded[k]; ok && (allJSONStrings || (len(inner) >= 2 && inner[0] == '"' && inner[len(inner)-1] == '"')) {
+			out[k] = inner
+			anyChanged = true
+		} else {
+			out[k] = v
+		}
+	}
+	if !anyChanged {
+		return trimmed
+	}
+	marshaled, err := json.Marshal(out)
+	if err != nil {
+		return trimmed
+	}
+	return marshaled
+}
+
+// cleanToolOutput removes Antigravity's leading "Created At:" / "Completed At:"
+// timestamp lines from GENERIC tool result content.
+func cleanToolOutput(raw string) string {
+	s := raw
+	for {
+		line, rest, hasNL := strings.Cut(s, "\n")
+		trimmed := strings.TrimSuffix(line, "\r")
+		if strings.HasPrefix(trimmed, "Created At: ") || strings.HasPrefix(trimmed, "Completed At: ") {
+			if !hasNL {
+				return ""
+			}
+			s = rest
+			continue
+		}
+		break
+	}
+	return s
 }
