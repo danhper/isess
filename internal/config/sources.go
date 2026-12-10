@@ -44,7 +44,62 @@ func (c *Config) validate() error {
 			return fmt.Errorf("index.sources[%d]: paths (or path) is required", i)
 		}
 	}
+	switch c.Sync.Encryption.Method {
+	case "", "age":
+	default:
+		return fmt.Errorf("sync.encryption.method: unsupported method %q (supported: age)", c.Sync.Encryption.Method)
+	}
+	if c.Sync.Encryption.IdentityFile != "" && c.Sync.FolderPath != "" {
+		if pathWithinDir(c.Sync.Encryption.IdentityFile, c.Sync.FolderPath) {
+			return fmt.Errorf("sync.encryption.identity_file (%s) must not be inside sync.folder_path (%s)",
+				c.Sync.Encryption.IdentityFile, c.Sync.FolderPath)
+		}
+	}
 	return nil
+}
+
+// PathWithinDir reports whether targetPath is equal to or inside dirPath.
+func PathWithinDir(targetPath, dirPath string) bool {
+	return pathWithinDir(targetPath, dirPath)
+}
+
+func pathWithinDir(targetPath, dirPath string) bool {
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dirPath)
+	if err != nil {
+		return false
+	}
+	absDir = evalExistingSymlinks(absDir)
+	absTarget = evalExistingSymlinks(absTarget)
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func evalExistingSymlinks(p string) string {
+	var tail []string
+	cur := p
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
 }
 
 // ResolvedSource describes one concrete local agent store after applying

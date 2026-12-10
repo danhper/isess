@@ -199,7 +199,7 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 			}
 			defer st.Close()
 
-			eng, err := newSyncEngine(cfg, st)
+			eng, err := newSyncEngine(cmd.Context(), cfg, st)
 			if err != nil {
 				return err
 			}
@@ -646,11 +646,13 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			for _, ds := range detectedSources {
 				detectedMap[ds.Label] = append(detectedMap[ds.Label], ds.Paths...)
 			}
+			encStatus := gatherEncryptionStatus(cmd.Context(), cfg)
 			payload := map[string]any{
 				"machine_id":       cfg.MachineID,
 				"machine_name":     cfg.MachineName,
 				"db_path":          cfg.DBPath,
 				"sync":             cfg.Sync,
+				"encryption":       encStatus,
 				"service":          svcStatus,
 				"skills":           skillStatuses,
 				"stats":            stats,
@@ -687,7 +689,20 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				}
 			}
 			if cfg.Sync.Backend != "" {
-				fmt.Fprintf(out, "Sync:      %s (%s)\n", cfg.Sync.Backend, cfg.Sync.FolderPath)
+				encTag := ""
+				if cfg.Sync.Encryption.Enabled() {
+					if encStatus.KeyOK {
+						encTag = fmt.Sprintf(" [encrypted: %s]", cfg.Sync.Encryption.Method)
+					} else {
+						encTag = fmt.Sprintf(" [encrypted: %s, KEY ERROR: %s]", cfg.Sync.Encryption.Method, encStatus.KeyError)
+					}
+				} else if encStatus.RemoteFormat == "age" {
+					encTag = " [REMOTE REQUIRES age ENCRYPTION]"
+				}
+				fmt.Fprintf(out, "Sync:      %s (%s)%s\n", cfg.Sync.Backend, cfg.Sync.FolderPath, encTag)
+				for _, w := range encStatus.Warnings {
+					fmt.Fprintf(out, "           warn: %s\n", w)
+				}
 			} else {
 				fmt.Fprintln(out, "Sync:      disabled")
 			}
