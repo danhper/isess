@@ -111,40 +111,40 @@ type DaemonConfig struct {
 	SyncIntervalSec     int `toml:"sync_interval_sec"`     // default 180 (3m)
 }
 
-// DefaultConfigPath returns ~/.config/indexed-sessions/config.toml (or ISESS_CONFIG).
+// DefaultConfigPath returns ~/.config/isess/config.toml (or ISESS_CONFIG).
 func DefaultConfigPath() string {
 	if p := os.Getenv("ISESS_CONFIG"); p != "" {
 		return expandHome(p)
 	}
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "indexed-sessions", "config.toml")
+		return filepath.Join(xdg, "isess", "config.toml")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "config.toml"
 	}
-	return filepath.Join(home, ".config", "indexed-sessions", "config.toml")
+	return filepath.Join(home, ".config", "isess", "config.toml")
 }
 
 // DefaultAgeKeyPath returns the default age identity file path next to config.toml
-// (~/.config/indexed-sessions/age.key).
+// (~/.config/isess/age.key).
 func DefaultAgeKeyPath() string {
 	return filepath.Join(filepath.Dir(DefaultConfigPath()), "age.key")
 }
 
-// DefaultDataDir returns ~/.local/share/indexed-sessions (or ISESS_DATA_DIR).
+// DefaultDataDir returns ~/.local/share/isess (or ISESS_DATA_DIR).
 func DefaultDataDir() string {
 	if p := os.Getenv("ISESS_DATA_DIR"); p != "" {
 		return expandHome(p)
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "indexed-sessions")
+		return filepath.Join(xdg, "isess")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".indexed-sessions"
+		return ".isess"
 	}
-	return filepath.Join(home, ".local", "share", "indexed-sessions")
+	return filepath.Join(home, ".local", "share", "isess")
 }
 
 // DefaultDBPath returns the default local SQLite database path.

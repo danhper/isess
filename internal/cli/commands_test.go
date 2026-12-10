@@ -406,7 +406,7 @@ func TestSetupAndHelpCommands(t *testing.T) {
 			t.Fatalf("args %v failed: %v", args, err)
 		}
 		for _, want := range []string{
-			"~/.config/indexed-sessions/config.toml",
+			"~/.config/isess/config.toml",
 			"[[index.sources]]",
 			"sync  = false",
 			"isess skill install",
