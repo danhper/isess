@@ -561,14 +561,5 @@ func splitList(raw string) []string {
 }
 
 func expandHomeDir(p, home string) string {
-	if p == "" || p[0] != '~' || home == "" {
-		return p
-	}
-	if p == "~" {
-		return home
-	}
-	if strings.HasPrefix(p, "~/") {
-		return filepath.Join(home, p[2:])
-	}
-	return p
+	return config.ExpandPathWith(p, home)
 }
