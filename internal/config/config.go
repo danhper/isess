@@ -82,11 +82,26 @@ type IndexConfig struct {
 	AntigravityRoots  []string       `toml:"antigravity_roots,omitempty"`
 }
 
+// EncryptionConfig configures optional client-side encryption for synced objects.
+type EncryptionConfig struct {
+	Method          string   `toml:"method,omitempty" json:"method,omitempty"`                     // "" (disabled) or "age"
+	IdentityFile    string   `toml:"identity_file,omitempty" json:"identity_file,omitempty"`       // path to age or SSH private key file
+	IdentityCommand []string `toml:"identity_command,omitempty" json:"identity_command,omitempty"` // command printing age/SSH identity to stdout (e.g. macOS Keychain, secret-tool)
+	Recipients      []string `toml:"recipients,omitempty" json:"recipients,omitempty"`             // optional explicit age1.../ssh-... public keys (defaults to identity's recipient)
+	RecipientsFile  string   `toml:"recipients_file,omitempty" json:"recipients_file,omitempty"`   // optional file with one recipient per line
+}
+
+// Enabled reports whether sync encryption is enabled.
+func (e EncryptionConfig) Enabled() bool {
+	return strings.ToLower(strings.TrimSpace(e.Method)) != ""
+}
+
 // SyncConfig configures cross-machine synchronization.
 type SyncConfig struct {
-	Backend          string `toml:"backend"`           // "" (disabled) or "folder"
-	FolderPath       string `toml:"folder_path"`       // path inside iCloud / Syncthing / Dropbox / local dir
-	CompactThreshold int    `toml:"compact_threshold"` // compact deltas after N files (default 25)
+	Backend          string           `toml:"backend" json:"backend"`                       // "" (disabled) or "folder"
+	FolderPath       string           `toml:"folder_path" json:"folder_path"`               // path inside iCloud / Syncthing / Dropbox / local dir
+	CompactThreshold int              `toml:"compact_threshold" json:"compact_threshold"`   // compact deltas after N files (default 25)
+	Encryption       EncryptionConfig `toml:"encryption,omitempty" json:"encryption"`       // optional client-side encryption for synced objects
 }
 
 // DaemonConfig controls background watching and periodic sync.
@@ -109,6 +124,12 @@ func DefaultConfigPath() string {
 		return "config.toml"
 	}
 	return filepath.Join(home, ".config", "indexed-sessions", "config.toml")
+}
+
+// DefaultAgeKeyPath returns the default age identity file path next to config.toml
+// (~/.config/indexed-sessions/age.key).
+func DefaultAgeKeyPath() string {
+	return filepath.Join(filepath.Dir(DefaultConfigPath()), "age.key")
 }
 
 // DefaultDataDir returns ~/.local/share/indexed-sessions (or ISESS_DATA_DIR).
@@ -188,6 +209,9 @@ func Save(path string, cfg Config) error {
 		path = DefaultConfigPath()
 	}
 	cfg.normalize()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -258,6 +282,35 @@ func (c *Config) normalize() {
 	}
 	if c.Sync.CompactThreshold <= 0 {
 		c.Sync.CompactThreshold = 25
+	}
+	c.Sync.Encryption.Method = strings.ToLower(strings.TrimSpace(c.Sync.Encryption.Method))
+	if strings.TrimSpace(c.Sync.Encryption.IdentityFile) != "" {
+		c.Sync.Encryption.IdentityFile = expandHome(strings.TrimSpace(c.Sync.Encryption.IdentityFile))
+	} else {
+		c.Sync.Encryption.IdentityFile = ""
+	}
+	if strings.TrimSpace(c.Sync.Encryption.RecipientsFile) != "" {
+		c.Sync.Encryption.RecipientsFile = expandHome(strings.TrimSpace(c.Sync.Encryption.RecipientsFile))
+	} else {
+		c.Sync.Encryption.RecipientsFile = ""
+	}
+	if len(c.Sync.Encryption.Recipients) > 0 {
+		cleaned := make([]string, 0, len(c.Sync.Encryption.Recipients))
+		for _, r := range c.Sync.Encryption.Recipients {
+			if tr := strings.TrimSpace(r); tr != "" {
+				cleaned = append(cleaned, tr)
+			}
+		}
+		c.Sync.Encryption.Recipients = cleaned
+	}
+	if len(c.Sync.Encryption.IdentityCommand) > 0 {
+		cleaned := make([]string, 0, len(c.Sync.Encryption.IdentityCommand))
+		for _, arg := range c.Sync.Encryption.IdentityCommand {
+			if ta := strings.TrimSpace(arg); ta != "" {
+				cleaned = append(cleaned, ta)
+			}
+		}
+		c.Sync.Encryption.IdentityCommand = cleaned
 	}
 	if c.Daemon.DebounceSeconds <= 0 {
 		c.Daemon.DebounceSeconds = 5
