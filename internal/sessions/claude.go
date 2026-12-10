@@ -13,16 +13,8 @@ import (
 	"github.com/danhper/isess/internal/model"
 )
 
-func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns, noDefaults bool) ([]Discovered, []string) {
+func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns bool) ([]Discovered, []string) {
 	var warnings []string
-	if len(projectsDirs) == 0 && !noDefaults {
-		if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
-			projectsDirs = []string{filepath.Join(env, "projects")}
-		} else if home, err := os.UserHomeDir(); err == nil {
-			projectsDirs = []string{filepath.Join(home, ".claude", "projects")}
-		}
-	}
-
 	var out []Discovered
 	seenIDs := map[string]bool{}
 	for _, projectsDir := range projectsDirs {
@@ -176,9 +168,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 	}
 	usageByMsgID := map[string]*usageSnapshot{}
 	var usageOrder []string
-	toolIdxByID := map[string]int{}
-	toolInputByID := map[string]json.RawMessage{}
-	toolNameByID := map[string]string{}
+	toolsByID := map[string]pendingToolCall{}
 
 	err = readJSONL(f, func(raw []byte, eof bool) error {
 		var line claudeLine
@@ -207,7 +197,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 			}
 			text, results := decodeClaudeUserContent(line.Message.Content)
 			for _, res := range results {
-				if idx, ok := toolIdxByID[res.ToolUseID]; ok {
+				if tc, ok := toolsByID[res.ToolUseID]; ok {
 					resText := decodeClaudeText(res.Content)
 					var outText, errText string
 					if res.IsError {
@@ -215,8 +205,8 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 					} else {
 						outText = resText
 					}
-					(*msgs)[idx].ToolSummary = model.SummarizeToolCall(toolNameByID[res.ToolUseID], toolInputByID[res.ToolUseID], outText, errText)
-					(*msgs)[idx].ToolOutput = model.ToolOutputText(outText, errText)
+					(*msgs)[tc.idx].ToolSummary = model.SummarizeToolCall(tc.name, tc.input, outText, errText)
+					(*msgs)[tc.idx].ToolOutput = model.ToolOutputText(outText, errText)
 				}
 			}
 			if strings.TrimSpace(text) != "" {
@@ -307,9 +297,7 @@ func parseClaudeFile(path string, isMain bool, sess *model.Session, msgs *[]mode
 						Timestamp:   ts,
 					})
 					if b.ID != "" {
-						toolIdxByID[b.ID] = idx
-						toolInputByID[b.ID] = b.Input
-						toolNameByID[b.ID] = b.Name
+						toolsByID[b.ID] = pendingToolCall{idx: idx, name: b.Name, input: b.Input}
 					}
 				}
 			}

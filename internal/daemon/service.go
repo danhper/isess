@@ -32,11 +32,6 @@ func defaultServiceEnv() serviceEnv {
 	}
 }
 
-// ServicePath returns the OS user-service unit/plist path.
-func ServicePath() (string, error) {
-	return defaultServiceEnv().servicePath()
-}
-
 func (e serviceEnv) servicePath() (string, error) {
 	home, err := e.homeDir()
 	if err != nil {

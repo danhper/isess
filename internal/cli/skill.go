@@ -29,14 +29,11 @@ func newSkillCmd(flags *appFlags) *cobra.Command {
 }
 
 func skillManagerFromFlags(flags *appFlags) (*skill.Manager, error) {
-	if flags != nil {
-		cfg, err := flags.loadConfig()
-		if err != nil {
-			return nil, err
-		}
-		return skill.ManagerForConfig(cfg)
+	cfg, err := flags.loadConfig()
+	if err != nil {
+		return nil, err
 	}
-	return skill.DefaultManager()
+	return skill.ManagerForConfig(cfg)
 }
 
 func newSkillInstallCmd(flags *appFlags) *cobra.Command {
@@ -100,7 +97,7 @@ func runSkillInstall(cmd *cobra.Command, mgr *skill.Manager, requested []string,
 				return err
 			}
 			if canceled || len(targets) == 0 {
-				fmt.Fprintln(ensureStdout(cmd), "Canceled.")
+				fmt.Fprintln(cmd.OutOrStdout(), "Canceled.")
 				return nil
 			}
 		} else {
@@ -117,7 +114,7 @@ func runSkillInstall(cmd *cobra.Command, mgr *skill.Manager, requested []string,
 	if err != nil {
 		return err
 	}
-	out := ensureStdout(cmd)
+	out := cmd.OutOrStdout()
 	if asJSON {
 		return writeJSON(out, results)
 	}
@@ -174,7 +171,7 @@ func runSkillUninstall(cmd *cobra.Command, mgr *skill.Manager, requested []strin
 			}
 		}
 		if len(installedTargets) == 0 {
-			out := ensureStdout(cmd)
+			out := cmd.OutOrStdout()
 			if asJSON {
 				return writeJSON(out, []skill.ActionResult{})
 			}
@@ -192,7 +189,7 @@ func runSkillUninstall(cmd *cobra.Command, mgr *skill.Manager, requested []strin
 				return err
 			}
 			if canceled || len(targets) == 0 {
-				fmt.Fprintln(ensureStdout(cmd), "Canceled.")
+				fmt.Fprintln(cmd.OutOrStdout(), "Canceled.")
 				return nil
 			}
 		} else {
@@ -204,7 +201,7 @@ func runSkillUninstall(cmd *cobra.Command, mgr *skill.Manager, requested []strin
 	if err != nil {
 		return err
 	}
-	out := ensureStdout(cmd)
+	out := cmd.OutOrStdout()
 	if asJSON {
 		return writeJSON(out, results)
 	}
@@ -231,7 +228,7 @@ func newSkillStatusCmd(flags *appFlags) *cobra.Command {
 
 func runSkillStatus(cmd *cobra.Command, mgr *skill.Manager, asJSON bool) error {
 	statuses := mgr.Status()
-	out := ensureStdout(cmd)
+	out := cmd.OutOrStdout()
 	if asJSON {
 		return writeJSON(out, statuses)
 	}
@@ -252,7 +249,7 @@ func newSkillPrintCmd() *cobra.Command {
 		Use:   "print",
 		Short: "Print the embedded isess SKILL.md document to stdout",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := ensureStdout(cmd).Write(skills.SkillMD)
+			_, err := cmd.OutOrStdout().Write(skills.SkillMD)
 			return err
 		},
 	}
@@ -267,23 +264,8 @@ func promptSkillSelection(
 	heading string,
 	defaultLabel string,
 ) ([]skill.Target, bool, error) {
-	in := cmd.InOrStdin()
-	if in == nil {
-		in = os.Stdin
-	}
-	return promptSkillSelectionReader(ensureStdout(cmd), bufio.NewReader(in), mgr, choices, statuses, defaultIdx, heading, defaultLabel)
-}
-
-func promptSkillSelectionReader(
-	out io.Writer,
-	reader *bufio.Reader,
-	mgr *skill.Manager,
-	choices []skill.Target,
-	statuses []skill.TargetStatus,
-	defaultIdx []int,
-	heading string,
-	defaultLabel string,
-) ([]skill.Target, bool, error) {
+	out := cmd.OutOrStdout()
+	reader := bufio.NewReader(cmd.InOrStdin())
 	readLine := func(prompt string) (string, error) {
 		fmt.Fprint(out, prompt)
 		line, err := reader.ReadString('\n')
@@ -360,11 +342,7 @@ func printSkillActionResults(out io.Writer, results []skill.ActionResult) error 
 }
 
 func isInteractiveInput(cmd *cobra.Command) bool {
-	in := cmd.InOrStdin()
-	if in == nil {
-		in = os.Stdin
-	}
-	f, ok := in.(*os.File)
+	f, ok := cmd.InOrStdin().(*os.File)
 	return ok && isTerminalFile(f)
 }
 

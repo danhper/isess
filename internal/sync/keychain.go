@@ -15,11 +15,6 @@ const (
 	KeychainAccount = "isess"
 )
 
-// DefaultKeychainCommand returns the OS-specific identity_command for reading the age identity.
-func DefaultKeychainCommand() ([]string, error) {
-	return DefaultKeychainCommandForOS(runtime.GOOS)
-}
-
 // DefaultKeychainCommandForOS returns the identity_command for the specified GOOS.
 func DefaultKeychainCommandForOS(goos string) ([]string, error) {
 	switch goos {

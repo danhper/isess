@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/danhper/isess/internal/config"
 	"github.com/ergochat/readline"
 )
 
@@ -173,12 +174,7 @@ type pathCompleter struct {
 }
 
 func (c *pathCompleter) Do(line []rune, pos int) ([][]rune, int) {
-	if pos < 0 {
-		pos = 0
-	}
-	if pos > len(line) {
-		pos = len(line)
-	}
+	pos = max(0, min(pos, len(line)))
 	prefix := string(line[:pos])
 	segment := prefix
 	if c.commaList {
@@ -210,7 +206,7 @@ func (c *pathCompleter) Do(line []rune, pos int) ([][]rune, int) {
 		}
 	}
 
-	fsDir := expandHomeWith(dirPart, c.home)
+	fsDir := config.ExpandPathWith(strings.TrimSpace(dirPart), c.home)
 	if fsDir == "" {
 		fsDir = "."
 	}
@@ -277,12 +273,7 @@ type wordCompleter struct {
 }
 
 func (w *wordCompleter) Do(line []rune, pos int) ([][]rune, int) {
-	if pos < 0 {
-		pos = 0
-	}
-	if pos > len(line) {
-		pos = len(line)
-	}
+	pos = max(0, min(pos, len(line)))
 	prefix := strings.ToLower(strings.TrimSpace(string(line[:pos])))
 	var out [][]rune
 	for _, word := range w.words {

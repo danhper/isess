@@ -52,9 +52,6 @@ func TestEncryptionCLIEndToEndWorkflow(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
 	b := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "claude_code:enc-test-1",
 		Session: &model.Session{
 			ID:           "claude_code:enc-test-1",
 			Agent:        "claude_code",
@@ -356,9 +353,6 @@ func TestEncryptionCLIRefusesUnverifiedRecipientsByDefault(t *testing.T) {
 	}
 	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC).UnixMilli()
 	b := &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: "claude_code:guard-1",
 		Session: &model.Session{
 			ID:           "claude_code:guard-1",
 			Agent:        "claude_code",

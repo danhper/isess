@@ -44,9 +44,6 @@ type S3Option func(*s3StoreOptions)
 
 type s3StoreOptions struct {
 	httpClient  *http.Client
-	now         func() time.Time
-	getenv      func(string) string
-	homeDir     string
 	maxRetries  int
 	baseBackoff time.Duration
 }
@@ -54,21 +51,6 @@ type s3StoreOptions struct {
 // WithS3HTTPClient overrides the HTTP client used for S3 requests.
 func WithS3HTTPClient(c *http.Client) S3Option {
 	return func(o *s3StoreOptions) { o.httpClient = c }
-}
-
-// WithS3Now overrides the clock used for SigV4 timestamps and credential expiry.
-func WithS3Now(fn func() time.Time) S3Option {
-	return func(o *s3StoreOptions) { o.now = fn }
-}
-
-// WithS3Getenv overrides environment variable lookup.
-func WithS3Getenv(fn func(string) string) S3Option {
-	return func(o *s3StoreOptions) { o.getenv = fn }
-}
-
-// WithS3HomeDir overrides the home directory used for ~/.aws/{credentials,config}.
-func WithS3HomeDir(dir string) S3Option {
-	return func(o *s3StoreOptions) { o.homeDir = dir }
 }
 
 // WithS3RetryConfig overrides retry attempts and base backoff duration.
@@ -82,7 +64,6 @@ func WithS3RetryConfig(maxRetries int, baseBackoff time.Duration) S3Option {
 // NewS3Store creates an S3-compatible SyncStore from cfg.
 func NewS3Store(ctx context.Context, cfg config.S3Config, opts ...S3Option) (*S3Store, error) {
 	o := s3StoreOptions{
-		now:         time.Now,
 		maxRetries:  s3DefaultMaxRetries,
 		baseBackoff: s3DefaultBaseBackoff,
 	}
@@ -98,11 +79,7 @@ func NewS3Store(ctx context.Context, cfg config.S3Config, opts ...S3Option) (*S3
 		return nil, fmt.Errorf("invalid S3 bucket name %q", bucket)
 	}
 
-	resolved, err := resolveS3Settings(ctx, cfg, s3ResolverEnv{
-		getenv:  o.getenv,
-		homeDir: o.homeDir,
-		now:     o.now,
-	})
+	resolved, err := resolveS3Settings(ctx, cfg, s3ResolverEnv{now: time.Now})
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +89,7 @@ func NewS3Store(ctx context.Context, cfg config.S3Config, opts ...S3Option) (*S3
 	if endpointStr == "" {
 		endpointStr = fmt.Sprintf("https://s3.%s.amazonaws.com", resolved.region)
 	}
-	epURL, err := parseS3EndpointURL(endpointStr)
+	epURL, err := config.ParseEndpointURL(endpointStr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid S3 endpoint %q: %w", endpointStr, err)
 	}
@@ -120,12 +97,8 @@ func NewS3Store(ctx context.Context, cfg config.S3Config, opts ...S3Option) (*S3
 	forcePathStyle := false
 	if cfg.ForcePathStyle != nil {
 		forcePathStyle = *cfg.ForcePathStyle
-	} else if customEndpoint {
-		// Most S3-compatible providers (MinIO, R2, B2, Garage, Ceph, LocalStack)
-		// work reliably with path-style URLs out of the box without wildcard DNS.
-		forcePathStyle = true
-	} else if strings.Contains(bucket, ".") {
-		// Dotted bucket names fail wildcard TLS validation on *.s3.<region>.amazonaws.com.
+	} else if customEndpoint || strings.Contains(bucket, ".") {
+		// Path-style avoids wildcard DNS/TLS issues on custom S3 endpoints and dotted AWS buckets.
 		forcePathStyle = true
 	}
 
@@ -147,7 +120,7 @@ func NewS3Store(ctx context.Context, cfg config.S3Config, opts ...S3Option) (*S3
 		forcePathStyle: forcePathStyle,
 		creds:          resolved.provider,
 		client:         client,
-		now:            o.now,
+		now:            time.Now,
 		maxRetries:     o.maxRetries,
 		baseBackoff:    o.baseBackoff,
 	}, nil
@@ -169,27 +142,6 @@ func defaultS3HTTPClient() *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
-}
-
-func parseS3EndpointURL(raw string) (*url.URL, error) {
-	candidate := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if !strings.Contains(candidate, "://") {
-		candidate = "https://" + candidate
-	}
-	u, err := url.Parse(candidate)
-	if err != nil {
-		return nil, err
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("unsupported scheme %q (use http or https)", u.Scheme)
-	}
-	if u.Host == "" {
-		return nil, errors.New("missing host")
-	}
-	u.Path = strings.TrimRight(u.Path, "/")
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u, nil
 }
 
 func cleanS3SyncKey(key string) (string, error) {
@@ -317,8 +269,6 @@ func (s *S3Store) List(ctx context.Context, prefix string) ([]ObjectMeta, error)
 			if lm := strings.TrimSpace(obj.LastModified); lm != "" {
 				if t, perr := time.Parse(time.RFC3339Nano, lm); perr == nil {
 					modTime = t.UTC()
-				} else if t, perr := time.Parse(time.RFC3339, lm); perr == nil {
-					modTime = t.UTC()
 				}
 			}
 			out = append(out, ObjectMeta{
@@ -420,10 +370,7 @@ func s3ContentTypeForKey(key string) string {
 func (s *S3Store) doRequest(ctx context.Context, method string, reqURL *url.URL, payload []byte, contentType string) (int, http.Header, []byte, error) {
 	payloadHash := s3SHA256Hex(payload)
 
-	attempts := s.maxRetries + 1
-	if attempts < 1 {
-		attempts = 1
-	}
+	attempts := max(1, s.maxRetries+1)
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {

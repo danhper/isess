@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -99,19 +98,12 @@ func (w *cursorWorkspaceID) filePath() string {
 	return ""
 }
 
-func discoverCursor(storePaths, projectsDirs []string, since time.Time, noDefaults bool) ([]Discovered, []string) {
+func discoverCursor(storePaths, projectsDirs []string, since time.Time) ([]Discovered, []string) {
 	var out []Discovered
 	var warnings []string
 	seenIDs := map[string]bool{}
 
 	// 1. Cursor IDE state.vscdb stores
-	if len(storePaths) == 0 && !noDefaults {
-		if def := DefaultCursorStorePath(); def != "" {
-			if _, err := os.Stat(def); err == nil {
-				storePaths = []string{def}
-			}
-		}
-	}
 	for _, sp := range storePaths {
 		if sp == "" || filepath.Ext(sp) == ".backup" {
 			continue
@@ -132,11 +124,6 @@ func discoverCursor(storePaths, projectsDirs []string, since time.Time, noDefaul
 	}
 
 	// 2. Cursor Agent CLI JSONL transcripts (~/.cursor/projects/*/agent-transcripts)
-	if len(projectsDirs) == 0 && !noDefaults {
-		if home, err := os.UserHomeDir(); err == nil {
-			projectsDirs = []string{filepath.Join(home, ".cursor", "projects")}
-		}
-	}
 	for _, projectsDir := range projectsDirs {
 		if projectsDir == "" {
 			continue
@@ -673,21 +660,4 @@ func unwrapJSONParam(raw json.RawMessage) json.RawMessage {
 		return b
 	}
 	return nil
-}
-
-func uriToPath(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	if strings.HasPrefix(raw, "file://") {
-		if u, err := url.Parse(raw); err == nil && u.Path != "" {
-			return filepath.Clean(u.Path)
-		}
-		return filepath.Clean(strings.TrimPrefix(raw, "file://"))
-	}
-	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
-	}
-	return ""
 }

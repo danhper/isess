@@ -606,9 +606,6 @@ func TestS3SyncEngineAndAgeEncryptionEndToEnd(t *testing.T) {
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC).UnixMilli()
 	seed := func(st *store.Store, mid, sid, content string, ts int64) {
 		b := &model.SessionBundle{
-			V:         model.BundleVersion,
-			Op:        model.OpUpsert,
-			SessionID: sid,
 			Session: &model.Session{
 				ID:           sid,
 				Agent:        "claude_code",

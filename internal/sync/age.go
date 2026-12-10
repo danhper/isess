@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -99,9 +98,6 @@ func NewAgeStore(inner SyncStore, keySet *KeySet) (*AgeStore, error) {
 	}
 	return &AgeStore{inner: inner, keySet: keySet}, nil
 }
-
-func (s *AgeStore) Inner() SyncStore { return s.inner }
-func (s *AgeStore) KeySet() *KeySet  { return s.keySet }
 
 func isPlaintextMetadataKey(key string) bool {
 	return strings.TrimPrefix(strings.TrimSpace(key), "/") == FormatKey
@@ -292,20 +288,24 @@ func encryptVerifyAndPut(ctx context.Context, raw SyncStore, destKey string, pla
 	return int64(len(cipherBytes)), nil
 }
 
-// Migrate encrypts all existing plaintext *.jsonl.gz objects into *.jsonl.gz.age,
-// verifies decryption before deleting originals, and updates format.json.
-func Migrate(ctx context.Context, raw SyncStore, keySet *KeySet, opts MigrateOptions) (MigrateReport, error) {
-	var rep MigrateReport
-	rep.DryRun = opts.DryRun
+func prepareMigration(ctx context.Context, raw SyncStore, keySet *KeySet, opts MigrateOptions, refusalMsg string) (StoreInspection, bool, error) {
 	if raw == nil || keySet == nil || len(keySet.Recipients) == 0 {
-		return rep, errors.New("raw store and keySet with recipients are required")
+		return StoreInspection{}, false, errors.New("raw store and keySet with recipients are required")
 	}
 	verifySelf := keySet.CanSelfDecrypt()
 	if !verifySelf && !opts.AllowUnverifiedRecipients {
-		return rep, errors.New("configured local identity is not among recipients; refusing to migrate and delete plaintext without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
+		return StoreInspection{}, false, errors.New(refusalMsg)
 	}
-
 	insp, err := InspectStore(ctx, raw)
+	return insp, verifySelf, err
+}
+
+// Migrate encrypts all existing plaintext *.jsonl.gz objects into *.jsonl.gz.age,
+// verifies decryption before deleting originals, and updates format.json.
+func Migrate(ctx context.Context, raw SyncStore, keySet *KeySet, opts MigrateOptions) (MigrateReport, error) {
+	rep := MigrateReport{DryRun: opts.DryRun}
+	insp, verifySelf, err := prepareMigration(ctx, raw, keySet, opts,
+		"configured local identity is not among recipients; refusing to migrate and delete plaintext without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
 	if err != nil {
 		return rep, err
 	}
@@ -363,17 +363,9 @@ func Migrate(ctx context.Context, raw SyncStore, keySet *KeySet, opts MigrateOpt
 // Reencrypt decrypts all existing *.jsonl.gz.age objects and re-encrypts them to
 // keySet.Recipients, then also migrates any stray plaintext *.jsonl.gz objects.
 func Reencrypt(ctx context.Context, raw SyncStore, keySet *KeySet, opts MigrateOptions) (MigrateReport, error) {
-	var rep MigrateReport
-	rep.DryRun = opts.DryRun
-	if raw == nil || keySet == nil || len(keySet.Recipients) == 0 {
-		return rep, errors.New("raw store and keySet with recipients are required")
-	}
-	verifyNew := keySet.CanSelfDecrypt()
-	if !verifyNew && !opts.AllowUnverifiedRecipients {
-		return rep, errors.New("configured local identity is not among recipients; refusing to overwrite encrypted archives without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
-	}
-
-	insp, err := InspectStore(ctx, raw)
+	rep := MigrateReport{DryRun: opts.DryRun}
+	insp, verifyNew, err := prepareMigration(ctx, raw, keySet, opts,
+		"configured local identity is not among recipients; refusing to overwrite encrypted archives without decryption verification (add your public key from `isess encryption pubkey` to recipients, or pass --allow-unverified-recipients to override)")
 	if err != nil {
 		return rep, err
 	}
@@ -557,7 +549,7 @@ func loadRawIdentityInternal(ctx context.Context, cfg config.EncryptionConfig) (
 		return data, fmt.Sprintf("env:%s (%s)", EnvIdentityFile, envFile), warn, rerr
 	}
 	if len(cfg.IdentityCommand) > 0 {
-		data, cerr := runIdentityCommand(ctx, cfg.IdentityCommand)
+		data, cerr := runCommandOutput(ctx, cfg.IdentityCommand, identityCommandTimeout, "identity_command")
 		return data, "command:" + cfg.IdentityCommand[0], "", cerr
 	}
 	if strings.TrimSpace(cfg.IdentityFile) != "" {
@@ -591,29 +583,6 @@ func LoadIdentitiesFromFile(path string) ([]age.Identity, string, error) {
 	}
 	ids, err := ParseIdentitiesBytes(data, path)
 	return ids, permWarn, err
-}
-
-func runIdentityCommand(ctx context.Context, argv []string) ([]byte, error) {
-	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
-		return nil, errors.New("identity_command is empty")
-	}
-	runCtx := ctx
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, identityCommandTimeout)
-		defer cancel()
-	}
-	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if errMsg := strings.TrimSpace(stderr.String()); errMsg != "" {
-			return nil, fmt.Errorf("running identity_command %q: %w (%s)", argv[0], err, errMsg)
-		}
-		return nil, fmt.Errorf("running identity_command %q: %w", argv[0], err)
-	}
-	return stdout.Bytes(), nil
 }
 
 // ParseIdentitiesBytes parses an SSH private key or standard age identity file.

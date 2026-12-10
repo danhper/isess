@@ -51,36 +51,35 @@ type DiscoverOptions struct {
 	CursorProjectsDirs []string
 	AntigravityRoots   []string
 	IncludeAgentRuns   bool
-	NoDefaults         bool
 }
 
 func (o DiscoverOptions) wants(agent string) bool {
 	return len(o.Agents) == 0 || slices.Contains(o.Agents, agent)
 }
 
-// DiscoverAll scans configured (or default) local agent stores and returns
+// DiscoverAll scans the configured local agent stores and returns
 // discovered sessions ordered by ModifiedAt along with any non-fatal warnings.
-func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string, error) {
+func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string) {
 	var out []Discovered
 	var warnings []string
 
 	if opts.wants(model.AgentClaudeCode) {
-		cs, warns := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		cs, warns := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since, opts.IncludeAgentRuns)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
 	if opts.wants(model.AgentCodex) {
-		cs, warns := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since, opts.IncludeAgentRuns, opts.NoDefaults)
+		cs, warns := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since, opts.IncludeAgentRuns)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
 	if opts.wants(model.AgentCursor) {
-		cs, warns := discoverCursor(opts.CursorStorePaths, cleanDirs(opts.CursorProjectsDirs), opts.Since, opts.NoDefaults)
+		cs, warns := discoverCursor(opts.CursorStorePaths, cleanDirs(opts.CursorProjectsDirs), opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
 	if opts.wants(model.AgentAntigravity) {
-		cs, warns := discoverAntigravity(opts.AntigravityRoots, opts.Since, opts.NoDefaults)
+		cs, warns := discoverAntigravity(opts.AntigravityRoots, opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
@@ -94,7 +93,7 @@ func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string, error) {
 		}
 		return out[i].SessionID < out[j].SessionID
 	})
-	return out, warnings, nil
+	return out, warnings
 }
 
 // Parse decodes one discovered session directly into a finalized model.SessionBundle.
@@ -314,6 +313,21 @@ func cleanDirs(dirs []string) []string {
 		out = append(out, c)
 	}
 	return out
+}
+
+type pendingToolCall struct {
+	idx   int
+	name  string
+	input json.RawMessage
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func unquoteOrString(raw json.RawMessage) string {

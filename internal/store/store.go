@@ -16,13 +16,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const (
-	schemaVersion  = 2
-	sessionColumns = `s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
+const sessionColumns = `s.id, s.agent, s.account, s.native_id, s.machine_id, s.machine_name, s.title,
        s.workspace_path, s.repo_name, s.git_branch, s.model, s.started_at,
        s.updated_at, s.message_count, s.input_tokens, s.output_tokens,
        s.cache_read_tokens, s.files_touched, s.content_hash, s.source_path, s.is_local, s.sync_enabled`
-)
 
 // Store wraps the local SQLite database.
 type Store struct {
@@ -61,7 +58,7 @@ func Open(path string) (*Store, error) {
 	}
 
 	s := &Store{db: db, path: path}
-	if err := s.migrate(); err != nil {
+	if err := s.initSchema(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -76,16 +73,8 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// Path returns the filesystem path of the database.
-func (s *Store) Path() string { return s.path }
-
-func (s *Store) migrate() error {
+func (s *Store) initSchema() error {
 	const ddl = `
-CREATE TABLE IF NOT EXISTS schema_meta (
-	key   TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS sessions (
 	id                TEXT PRIMARY KEY,
 	agent             TEXT NOT NULL,
@@ -170,34 +159,7 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 );
 `
 	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("migrating schema: %w", err)
-	}
-	if err := s.addToolTextColumns(); err != nil {
-		return fmt.Errorf("migrating schema: %w", err)
-	}
-	_, err := s.db.Exec(
-		`INSERT INTO schema_meta(key, value) VALUES('version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-		fmt.Sprintf("%d", schemaVersion),
-	)
-	return err
-}
-
-// addToolTextColumns upgrades a version-1 database, whose messages table
-// predates tool_input and tool_output. Existing sessions keep them empty until
-// they are reparsed (`isess index --full`) with index_tool_input or
-// index_tool_output enabled.
-func (s *Store) addToolTextColumns() error {
-	for _, col := range []string{"tool_input", "tool_output"} {
-		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, col).Scan(&n); err != nil {
-			return err
-		}
-		if n > 0 {
-			continue
-		}
-		if _, err := s.db.Exec(`ALTER TABLE messages ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-			return err
-		}
+		return fmt.Errorf("initializing schema: %w", err)
 	}
 	return nil
 }
@@ -230,12 +192,8 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	syncInt := 1
-	if sess.NoSync {
-		syncInt = 0
-	}
-	exists := err == nil
-	if exists {
+	syncInt := boolInt(!sess.NoSync)
+	if err == nil {
 		if existingHash == sess.ContentHash {
 			if isLocal && existingSyncEnabled != syncInt {
 				if _, uerr := tx.ExecContext(ctx,
@@ -244,10 +202,7 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 				); uerr != nil {
 					return false, uerr
 				}
-				if cerr := tx.Commit(); cerr != nil {
-					return false, cerr
-				}
-				return true, nil
+				return true, tx.Commit()
 			}
 			return false, nil
 		}
@@ -262,10 +217,7 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 			filesJSON = string(raw)
 		}
 	}
-	localInt := 0
-	if isLocal {
-		localInt = 1
-	}
+	localInt := boolInt(isLocal)
 
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO sessions (
@@ -385,42 +337,7 @@ INSERT INTO messages_fts (
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// DeleteSession removes a session and its messages/FTS entries if deletedAt is
-// zero or newer than the stored session's updated_at.
-func (s *Store) DeleteSession(ctx context.Context, sessionID string, deletedAt int64) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-
-	var updatedAt int64
-	err = tx.QueryRowContext(ctx, `SELECT updated_at FROM sessions WHERE id = ?`, sessionID).Scan(&updatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if deletedAt > 0 && deletedAt < updatedAt {
-		return false, nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM messages_fts WHERE session_id = ?`, sessionID); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, sessionID); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, tx.Commit()
 }
 
 // ListQuery filters sessions returned by ListSessions.
@@ -576,24 +493,11 @@ LIMIT ? OFFSET ?`
 	var out []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var filesJSON string
-		var localInt, syncInt int
-		err := rows.Scan(
-			&h.Session.ID, &h.Session.Agent, &h.Session.Account, &h.Session.NativeID,
-			&h.Session.MachineID, &h.Session.MachineName, &h.Session.Title,
-			&h.Session.WorkspacePath, &h.Session.RepoName, &h.Session.GitBranch,
-			&h.Session.Model, &h.Session.StartedAt, &h.Session.UpdatedAt,
-			&h.Session.MessageCount, &h.Session.InputTokens, &h.Session.OutputTokens,
-			&h.Session.CacheReadTokens, &filesJSON, &h.Session.ContentHash,
-			&h.Session.SourcePath, &localInt, &syncInt,
-			&h.Snippet, &h.MatchRole, &h.MatchSeq, &h.HitCount, &h.Rank,
-		)
+		sess, err := scanSession(rows, &h.Snippet, &h.MatchRole, &h.MatchSeq, &h.HitCount, &h.Rank)
 		if err != nil {
 			return nil, err
 		}
-		h.Session.IsLocal = localInt == 1
-		h.Session.NoSync = syncInt == 0
-		_ = json.Unmarshal([]byte(filesJSON), &h.Session.FilesTouched)
+		h.Session = sess
 		out = append(out, h)
 	}
 	return out, rows.Err()
@@ -651,11 +555,8 @@ LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 		return nil, err
 	}
 	return &model.SessionBundle{
-		V:         model.BundleVersion,
-		Op:        model.OpUpsert,
-		SessionID: sess.ID,
-		Session:   &sess,
-		Messages:  msgs,
+		Session:  &sess,
+		Messages: msgs,
 	}, nil
 }
 
@@ -760,11 +661,8 @@ ORDER BY s.updated_at ASC`, machineID)
 		}
 		sessCopy := sessions[i]
 		out = append(out, &model.SessionBundle{
-			V:         model.BundleVersion,
-			Op:        model.OpUpsert,
-			SessionID: sessCopy.ID,
-			Session:   &sessCopy,
-			Messages:  msgs,
+			Session:  &sessCopy,
+			Messages: msgs,
 		})
 	}
 	return out, nil
@@ -855,13 +753,13 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 
 	var err error
-	if st.ByAgent, err = s.countBy(ctx, `SELECT agent, COUNT(*) FROM sessions GROUP BY agent`, true); err != nil {
+	if st.ByAgent, err = s.countBy(ctx, `SELECT agent, COUNT(*) FROM sessions GROUP BY agent`); err != nil {
 		return st, err
 	}
-	if st.ByAccount, err = s.countBy(ctx, `SELECT account, COUNT(*) FROM sessions WHERE account != '' GROUP BY account`, false); err != nil {
+	if st.ByAccount, err = s.countBy(ctx, `SELECT account, COUNT(*) FROM sessions WHERE account != '' GROUP BY account`); err != nil {
 		return st, err
 	}
-	if st.ByMachine, err = s.countBy(ctx, `SELECT CASE WHEN machine_name != '' THEN machine_name ELSE machine_id END, COUNT(*) FROM sessions GROUP BY 1`, true); err != nil {
+	if st.ByMachine, err = s.countBy(ctx, `SELECT CASE WHEN machine_name != '' THEN machine_name ELSE machine_id END, COUNT(*) FROM sessions GROUP BY 1`); err != nil {
 		return st, err
 	}
 
@@ -873,24 +771,18 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-func (s *Store) countBy(ctx context.Context, query string, nonNil bool) (map[string]int, error) {
+func (s *Store) countBy(ctx context.Context, query string) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out map[string]int
-	if nonNil {
-		out = make(map[string]int)
-	}
+	out := make(map[string]int)
 	for rows.Next() {
 		var k string
 		var n int
 		if err := rows.Scan(&k, &n); err != nil {
 			return nil, err
-		}
-		if out == nil {
-			out = make(map[string]int)
 		}
 		out[k] = n
 	}
@@ -901,8 +793,12 @@ func buildSessionFilters(alias, agent, account, repo, workspace, machine string,
 	var where []string
 	var args []any
 	if agent != "" {
+		slug, ok := model.ParseAgent(agent)
+		if !ok {
+			slug = strings.ToLower(strings.TrimSpace(agent))
+		}
 		where = append(where, alias+".agent = ?")
-		args = append(args, normalizeAgentFilter(agent))
+		args = append(args, slug)
 	}
 	if strings.TrimSpace(account) != "" {
 		where = append(where, "LOWER("+alias+".account) = ?")
@@ -932,35 +828,31 @@ func buildSessionFilters(alias, agent, account, repo, workspace, machine string,
 	return where, args
 }
 
-func normalizeAgentFilter(a string) string {
-	if slug, ok := model.ParseAgent(a); ok {
-		return slug
-	}
-	return strings.ToLower(strings.TrimSpace(a))
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanSession(r rowScanner) (model.Session, error) {
+func scanSession(r *sql.Rows, extra ...any) (model.Session, error) {
 	var sess model.Session
 	var filesJSON string
 	var localInt, syncInt int
-	err := r.Scan(
+	dest := append([]any{
 		&sess.ID, &sess.Agent, &sess.Account, &sess.NativeID, &sess.MachineID, &sess.MachineName,
 		&sess.Title, &sess.WorkspacePath, &sess.RepoName, &sess.GitBranch, &sess.Model,
 		&sess.StartedAt, &sess.UpdatedAt, &sess.MessageCount,
 		&sess.InputTokens, &sess.OutputTokens, &sess.CacheReadTokens,
 		&filesJSON, &sess.ContentHash, &sess.SourcePath, &localInt, &syncInt,
-	)
-	if err != nil {
+	}, extra...)
+	if err := r.Scan(dest...); err != nil {
 		return sess, err
 	}
 	sess.IsLocal = localInt == 1
 	sess.NoSync = syncInt == 0
 	_ = json.Unmarshal([]byte(filesJSON), &sess.FilesTouched)
 	return sess, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func isIncomingNewer(inUpdated int64, inMsgs int, inHash string, curUpdated int64, curMsgs int, curHash string) bool {

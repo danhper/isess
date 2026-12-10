@@ -81,7 +81,6 @@ type PushReport struct {
 type PullReport struct {
 	ObjectsRead     int      `json:"objects_read"`
 	SessionsUpdated int      `json:"sessions_updated"`
-	SessionsDeleted int      `json:"sessions_deleted"`
 	Errors          []string `json:"errors,omitempty"`
 }
 
@@ -234,30 +233,17 @@ func (e *Engine) Pull(ctx context.Context) (PullReport, error) {
 
 		allOK := true
 		for _, b := range bundles {
-			switch b.Op {
-			case model.OpDelete:
-				deleted, derr := e.local.DeleteSession(ctx, b.SessionID, b.DeletedAt)
-				if derr != nil {
-					rep.Errors = append(rep.Errors, fmt.Sprintf("delete %s: %v", b.SessionID, derr))
-					allOK = false
-					continue
-				}
-				if deleted {
-					rep.SessionsDeleted++
-				}
-			default:
-				if b.Session == nil {
-					continue
-				}
-				changed, uerr := e.local.UpsertSession(ctx, b, false, e.indexThinking)
-				if uerr != nil {
-					rep.Errors = append(rep.Errors, fmt.Sprintf("upsert %s: %v", b.Session.ID, uerr))
-					allOK = false
-					continue
-				}
-				if changed {
-					rep.SessionsUpdated++
-				}
+			if b.Session == nil {
+				continue
+			}
+			changed, uerr := e.local.UpsertSession(ctx, b, false, e.indexThinking)
+			if uerr != nil {
+				rep.Errors = append(rep.Errors, fmt.Sprintf("upsert %s: %v", b.Session.ID, uerr))
+				allOK = false
+				continue
+			}
+			if changed {
+				rep.SessionsUpdated++
 			}
 		}
 		if allOK {
@@ -266,11 +252,9 @@ func (e *Engine) Pull(ctx context.Context) (PullReport, error) {
 	}
 
 	if e.encryption != "" {
-		if pc, ok := e.remote.(plaintextCounter); ok {
-			if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil && n > 0 {
-				rep.Errors = append(rep.Errors,
-					fmt.Sprintf("found %d unencrypted .jsonl.gz object(s) in encrypted sync store; run `isess encryption migrate` to encrypt them", n))
-			}
+		if n := e.countPlaintext(ctx); n > 0 {
+			rep.Errors = append(rep.Errors,
+				fmt.Sprintf("found %d unencrypted .jsonl.gz object(s) in encrypted sync store; run `isess encryption migrate` to encrypt them", n))
 		}
 	}
 
@@ -324,13 +308,10 @@ func (e *Engine) Compact(ctx context.Context) error {
 			return fmt.Errorf("compacting decode %s: %w", k, err)
 		}
 		for _, b := range bundles {
-			sid := b.SessionID
-			if sid == "" && b.Session != nil {
-				sid = b.Session.ID
-			}
-			if sid == "" {
+			if b.Session == nil || b.Session.ID == "" {
 				continue
 			}
+			sid := b.Session.ID
 			prev, ok := latest[sid]
 			if !ok || isBundleNewer(b, prev) {
 				latest[sid] = b
@@ -351,7 +332,7 @@ func (e *Engine) Compact(ctx context.Context) error {
 
 	keepKeys := make(map[string]bool)
 	for month, bundles := range byMonth {
-		sort.Slice(bundles, func(i, j int) bool { return bundles[i].SessionID < bundles[j].SessionID })
+		sort.Slice(bundles, func(i, j int) bool { return bundles[i].Session.ID < bundles[j].Session.ID })
 		payload, err := encodeBundlesGzip(bundles)
 		if err != nil {
 			return err
@@ -393,50 +374,20 @@ func parseObjectKey(key string) (machineID, kind string, ok bool) {
 }
 
 func bundleMonth(b *model.SessionBundle) string {
-	var ts int64
-	if b.Op == model.OpDelete {
-		ts = b.DeletedAt
-	} else if b.Session != nil {
-		ts = b.Session.UpdatedAt
-	}
-	if ts <= 0 {
+	if b == nil || b.Session == nil || b.Session.UpdatedAt <= 0 {
 		return "0000-00"
 	}
-	return time.UnixMilli(ts).UTC().Format("2006-01")
+	return time.UnixMilli(b.Session.UpdatedAt).UTC().Format("2006-01")
 }
 
 func isBundleNewer(in, cur *model.SessionBundle) bool {
-	inTS := bundleTimestamp(in)
-	curTS := bundleTimestamp(cur)
-	if inTS != curTS {
-		return inTS > curTS
+	if in.Session.UpdatedAt != cur.Session.UpdatedAt {
+		return in.Session.UpdatedAt > cur.Session.UpdatedAt
 	}
-	inLen := len(in.Messages)
-	curLen := len(cur.Messages)
-	if inLen != curLen {
-		return inLen > curLen
+	if len(in.Messages) != len(cur.Messages) {
+		return len(in.Messages) > len(cur.Messages)
 	}
-	var inHash, curHash string
-	if in.Session != nil {
-		inHash = in.Session.ContentHash
-	}
-	if cur.Session != nil {
-		curHash = cur.Session.ContentHash
-	}
-	return inHash > curHash
-}
-
-func bundleTimestamp(b *model.SessionBundle) int64 {
-	if b == nil {
-		return 0
-	}
-	if b.Op == model.OpDelete {
-		return b.DeletedAt
-	}
-	if b.Session != nil {
-		return b.Session.UpdatedAt
-	}
-	return 0
+	return in.Session.ContentHash > cur.Session.ContentHash
 }
 
 func encodeBundlesGzip(bundles []*model.SessionBundle) ([]byte, error) {
@@ -495,6 +446,18 @@ func decodeBundlesGzip(data []byte) ([]*model.SessionBundle, error) {
 	return out, nil
 }
 
+func (e *Engine) countPlaintext(ctx context.Context) int {
+	pc, ok := e.remote.(plaintextCounter)
+	if !ok {
+		return 0
+	}
+	n, err := pc.CountPlaintextDataObjects(ctx)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 func (e *Engine) verifyFormat(ctx context.Context, allowInit bool) error {
 	meta, exists, err := ReadFormatMeta(ctx, e.remote)
 	if err != nil {
@@ -502,10 +465,8 @@ func (e *Engine) verifyFormat(ctx context.Context, allowInit bool) error {
 	}
 	if !exists {
 		if e.encryption != "" {
-			if pc, ok := e.remote.(plaintextCounter); ok {
-				if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil && n > 0 {
-					return fmt.Errorf("remote sync store contains %d unencrypted .jsonl.gz object(s); run `isess encryption migrate` to encrypt existing synced objects", n)
-				}
+			if n := e.countPlaintext(ctx); n > 0 {
+				return fmt.Errorf("remote sync store contains %d unencrypted .jsonl.gz object(s); run `isess encryption migrate` to encrypt existing synced objects", n)
 			}
 		}
 		if allowInit {
@@ -526,13 +487,7 @@ func (e *Engine) verifyFormat(ctx context.Context, allowInit bool) error {
 		return fmt.Errorf("remote sync store requires %q encryption (see %s), but sync.encryption is not configured; configure [sync.encryption] in config.toml or run `isess setup`", meta.Encryption, FormatKey)
 	}
 	if meta.Encryption == "" && e.encryption != "" {
-		plainCount := 0
-		if pc, ok := e.remote.(plaintextCounter); ok {
-			if n, perr := pc.CountPlaintextDataObjects(ctx); perr == nil {
-				plainCount = n
-			}
-		}
-		if plainCount > 0 {
+		if plainCount := e.countPlaintext(ctx); plainCount > 0 {
 			return fmt.Errorf("remote sync store is currently unencrypted (%d plaintext object(s)); run `isess encryption migrate` to encrypt existing synced objects and enable %q encryption", plainCount, e.encryption)
 		}
 		if allowInit {

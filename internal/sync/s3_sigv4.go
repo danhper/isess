@@ -136,7 +136,7 @@ func s3CanonicalizeHeaders(req *http.Request, host string) (canonicalHeaders, si
 		}
 		cleaned := make([]string, len(vals))
 		for i, v := range vals {
-			cleaned[i] = s3CollapseSpaces(strings.TrimSpace(v))
+			cleaned[i] = strings.Join(strings.Fields(v), " ")
 		}
 		headers[lk] = append(headers[lk], cleaned...)
 	}
@@ -155,24 +155,6 @@ func s3CanonicalizeHeaders(req *http.Request, host string) (canonicalHeaders, si
 		sb.WriteByte('\n')
 	}
 	return sb.String(), strings.Join(keys, ";")
-}
-
-func s3CollapseSpaces(s string) string {
-	var sb strings.Builder
-	sb.Grow(len(s))
-	inSpace := false
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' || s[i] == '\t' {
-			if !inSpace {
-				sb.WriteByte(' ')
-				inSpace = true
-			}
-			continue
-		}
-		inSpace = false
-		sb.WriteByte(s[i])
-	}
-	return sb.String()
 }
 
 // awsURIEncode implements AWS SigV4 UriEncode (RFC 3986 unreserved characters

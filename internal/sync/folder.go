@@ -2,8 +2,6 @@ package sync
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -37,9 +35,6 @@ func NewFolderStore(root string) (*FolderStore, error) {
 	}
 	return &FolderStore{root: abs}, nil
 }
-
-// Root returns the absolute root directory path.
-func (s *FolderStore) Root() string { return s.root }
 
 func (s *FolderStore) resolve(key string) (string, error) {
 	clean := strings.TrimPrefix(path.Clean("/"+strings.TrimSpace(key)), "/")
@@ -135,15 +130,17 @@ func (s *FolderStore) Put(ctx context.Context, key string, data []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	tmp := filepath.Join(dir, ".tmp-"+hex.EncodeToString(rnd[:]))
-
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(0o644); err != nil {
 		f.Close()
 		_ = os.Remove(tmp)
 		return err

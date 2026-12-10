@@ -72,7 +72,7 @@ func (p *s3CredentialProcessProvider) Resolve(ctx context.Context) (S3Credential
 		}
 	}
 
-	argv, err := splitS3ShellArgs(p.command)
+	argv, err := SplitShellArgs(p.command)
 	if err != nil {
 		return S3Credentials{}, fmt.Errorf("parsing credential_process: %w", err)
 	}
@@ -80,7 +80,7 @@ func (p *s3CredentialProcessProvider) Resolve(ctx context.Context) (S3Credential
 		return S3Credentials{}, errors.New("credential_process is empty")
 	}
 
-	out, err := runS3CommandOutput(ctx, argv, "credential_process")
+	out, err := runCommandOutput(ctx, argv, s3CommandTimeout, "credential_process")
 	if err != nil {
 		return S3Credentials{}, err
 	}
@@ -104,10 +104,7 @@ func (p *s3CredentialProcessProvider) Resolve(ctx context.Context) (S3Credential
 		SessionToken:    strings.TrimSpace(parsed.SessionToken),
 	}
 	if exp := strings.TrimSpace(parsed.Expiration); exp != "" {
-		t, err := time.Parse(time.RFC3339, exp)
-		if err != nil {
-			t, err = time.Parse(time.RFC3339Nano, exp)
-		}
+		t, err := time.Parse(time.RFC3339Nano, exp)
 		if err != nil {
 			return S3Credentials{}, fmt.Errorf("parsing credential_process Expiration %q: %w", exp, err)
 		}
@@ -150,13 +147,12 @@ func resolveS3Settings(ctx context.Context, cfg config.S3Config, env s3ResolverE
 		return prof
 	}
 
+	fallbackProf := s3FirstNonEmpty(getenv("AWS_PROFILE"), getenv("AWS_DEFAULT_PROFILE"), s3DefaultProfile)
+
 	// Resolve region and endpoint with explicit config / ISESS_S3_* / explicit profile
 	// taking precedence over ambient AWS_* env vars so work AWS env vars do not
 	// accidentally hijack a personal S3/R2 sync config.
-	region := strings.TrimSpace(cfg.Region)
-	if region == "" {
-		region = strings.TrimSpace(getenv(EnvS3Region))
-	}
+	region := s3FirstNonEmpty(cfg.Region, getenv(EnvS3Region))
 	if region == "" && explicitProfile != "" {
 		region = loadProfile(explicitProfile).Region
 	}
@@ -164,17 +160,13 @@ func resolveS3Settings(ctx context.Context, cfg config.S3Config, env s3ResolverE
 		region = s3FirstNonEmpty(getenv("AWS_REGION"), getenv("AWS_DEFAULT_REGION"))
 	}
 	if region == "" && explicitProfile == "" {
-		fallbackProf := s3FirstNonEmpty(getenv("AWS_PROFILE"), getenv("AWS_DEFAULT_PROFILE"), s3DefaultProfile)
 		region = loadProfile(fallbackProf).Region
 	}
 	if region == "" {
 		region = s3DefaultRegion
 	}
 
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" {
-		endpoint = strings.TrimSpace(getenv(EnvS3Endpoint))
-	}
+	endpoint := s3FirstNonEmpty(cfg.Endpoint, getenv(EnvS3Endpoint))
 	if endpoint == "" && explicitProfile != "" {
 		endpoint = loadProfile(explicitProfile).EndpointURL
 	}
@@ -182,7 +174,6 @@ func resolveS3Settings(ctx context.Context, cfg config.S3Config, env s3ResolverE
 		endpoint = s3FirstNonEmpty(getenv("AWS_ENDPOINT_URL_S3"), getenv("AWS_ENDPOINT_URL"))
 	}
 	if endpoint == "" && explicitProfile == "" {
-		fallbackProf := s3FirstNonEmpty(getenv("AWS_PROFILE"), getenv("AWS_DEFAULT_PROFILE"), s3DefaultProfile)
 		endpoint = loadProfile(fallbackProf).EndpointURL
 	}
 
@@ -228,7 +219,7 @@ func resolveS3Credentials(
 		}
 		secret := cfg.SecretAccessKey
 		if len(cfg.SecretAccessKeyCommand) > 0 {
-			out, err := runS3CommandOutput(ctx, cfg.SecretAccessKeyCommand, "secret_access_key_command")
+			out, err := runCommandOutput(ctx, cfg.SecretAccessKeyCommand, s3CommandTimeout, "secret_access_key_command")
 			if err != nil {
 				return nil, err
 			}
@@ -428,14 +419,14 @@ func readAWSINIProfile(filePath, profile string, isConfigFile bool) map[string]s
 	return nil
 }
 
-func runS3CommandOutput(ctx context.Context, argv []string, label string) ([]byte, error) {
+func runCommandOutput(ctx context.Context, argv []string, timeout time.Duration, label string) ([]byte, error) {
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return nil, fmt.Errorf("%s is empty", label)
 	}
 	runCtx := ctx
-	var cancel context.CancelFunc
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		runCtx, cancel = context.WithTimeout(ctx, s3CommandTimeout)
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
@@ -451,7 +442,9 @@ func runS3CommandOutput(ctx context.Context, argv []string, label string) ([]byt
 	return stdout.Bytes(), nil
 }
 
-func splitS3ShellArgs(s string) ([]string, error) {
+// SplitShellArgs splits a shell-quoted command string into argv tokens
+// supporting single quotes, double quotes, and backslash escapes.
+func SplitShellArgs(s string) ([]string, error) {
 	var args []string
 	var cur strings.Builder
 	inToken := false

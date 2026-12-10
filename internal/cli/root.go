@@ -2,7 +2,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,8 +14,6 @@ import (
 	"github.com/danhper/isess/internal/config"
 	"github.com/danhper/isess/internal/daemon"
 	"github.com/danhper/isess/internal/model"
-	"github.com/danhper/isess/internal/store"
-	isync "github.com/danhper/isess/internal/sync"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -81,16 +78,8 @@ func (f *appFlags) loadConfig() (config.Config, error) {
 	return cfg, nil
 }
 
-func (f *appFlags) openStore(cfg config.Config) (*store.Store, error) {
-	return store.Open(cfg.DBPath)
-}
-
 func acquireWriteLock(cfg config.Config) (*daemon.FileLock, error) {
 	return daemon.AcquireLock(filepath.Join(filepath.Dir(cfg.DBPath), "write.lock"), false)
-}
-
-func newSyncEngine(ctx context.Context, cfg config.Config, st *store.Store) (*isync.Engine, error) {
-	return isync.NewEngineFromConfig(ctx, cfg, st)
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -166,16 +155,8 @@ func formatBytes(n int64) string {
 	}
 }
 
-func sanitizeFZF(s string) string {
-	s = strings.ReplaceAll(s, "\t", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	return strings.TrimSpace(s)
-}
+var fzfSanitizer = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
 
-func ensureStdout(cmd *cobra.Command) io.Writer {
-	if w := cmd.OutOrStdout(); w != nil {
-		return w
-	}
-	return os.Stdout
+func sanitizeFZF(s string) string {
+	return strings.TrimSpace(fzfSanitizer.Replace(s))
 }
