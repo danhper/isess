@@ -23,8 +23,9 @@ const sessionColumns = `s.id, s.agent, s.account, s.native_id, s.machine_id, s.m
 
 // Store wraps the local SQLite database.
 type Store struct {
-	db   *sql.DB
-	path string
+	db       *sql.DB
+	path     string
+	readOnly bool
 }
 
 // Open opens (or creates) the SQLite database at path in WAL mode and ensures
@@ -73,8 +74,7 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) initSchema() error {
-	const ddl = `
+const schemaDDL = `
 CREATE TABLE IF NOT EXISTS sessions (
 	id                TEXT PRIMARY KEY,
 	agent             TEXT NOT NULL,
@@ -126,6 +126,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_tool_name ON messages(tool_name, timestamp DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	session_id UNINDEXED,
@@ -158,7 +160,9 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 	applied_at INTEGER NOT NULL
 );
 `
-	if _, err := s.db.Exec(ddl); err != nil {
+
+func (s *Store) initSchema() error {
+	if _, err := s.db.Exec(schemaDDL); err != nil {
 		return fmt.Errorf("initializing schema: %w", err)
 	}
 	return nil
@@ -347,6 +351,8 @@ type ListQuery struct {
 	Repo        string
 	Workspace   string
 	Machine     string
+	File        string
+	Branch      string
 	Since       time.Time
 	Until       time.Time
 	MinMessages int
@@ -356,7 +362,7 @@ type ListQuery struct {
 
 // ListSessions returns sessions matching q ordered by updated_at DESC.
 func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session, error) {
-	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
+	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.File, q.Branch, q.Since, q.Until)
 	if q.MinMessages > 0 {
 		where = append(where, "s.message_count >= ?")
 		args = append(args, q.MinMessages)
@@ -389,6 +395,14 @@ func (s *Store) ListSessions(ctx context.Context, q ListQuery) ([]model.Session,
 	return out, rows.Err()
 }
 
+const (
+	// SortRelevance orders search results by BM25 relevance (default).
+	SortRelevance = "relevance"
+	// SortRecent orders search results by recency (updated_at DESC across
+	// sessions, or seq DESC within a single --session).
+	SortRecent = "recent"
+)
+
 // SearchQuery filters and configures an FTS5 search.
 type SearchQuery struct {
 	Query     string
@@ -397,14 +411,20 @@ type SearchQuery struct {
 	Repo      string
 	Workspace string
 	Machine   string
+	File      string
+	Branch    string
+	Session   string
 	Role      string
+	Roles     []string
+	Sort      string
 	Since     time.Time
 	Until     time.Time
 	Limit     int
 	Offset    int
 }
 
-// SearchHit represents one session matching an FTS5 search query, ranked by BM25.
+// SearchHit represents one session (or one message, when Session is set)
+// matching an FTS5 search query.
 type SearchHit struct {
 	Session   model.Session `json:"session"`
 	Snippet   string        `json:"snippet"`
@@ -414,31 +434,60 @@ type SearchHit struct {
 	Rank      float64       `json:"rank"`
 }
 
-// Search executes a BM25-ranked FTS5 search grouped by session. If the query
-// contains punctuation that causes an FTS5 syntax error, it automatically
-// retries with safely quoted terms.
+// Search executes an FTS5 search. By default hits are grouped by session and
+// ranked by BM25; when Session is set, every matching message in that session
+// is returned. If the query contains punctuation that causes an FTS5 syntax
+// error, Search automatically retries with safely quoted terms.
 func (s *Store) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
 	raw := strings.TrimSpace(q.Query)
 	if raw == "" {
 		return nil, errors.New("empty search query")
 	}
-	hits, err := s.runSearch(ctx, q, raw)
+	sortOrder, err := normalizeSearchSort(q.Sort)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := normalizeSearchRoles(q.Role, q.Roles)
+	if err != nil {
+		return nil, err
+	}
+	var sessionID string
+	if strings.TrimSpace(q.Session) != "" {
+		sess, err := s.ResolveSession(ctx, q.Session)
+		if err != nil {
+			return nil, err
+		}
+		sessionID = sess.ID
+	}
+
+	hits, err := s.runSearch(ctx, q, raw, sortOrder, roles, sessionID)
 	if err != nil && isFTSSyntaxErr(err) {
 		safe := quoteFTSTerms(raw)
 		if safe != "" && safe != raw {
-			return s.runSearch(ctx, q, safe)
+			return s.runSearch(ctx, q, safe, sortOrder, roles, sessionID)
 		}
 	}
 	return hits, err
 }
 
-func (s *Store) runSearch(ctx context.Context, q SearchQuery, ftsExpr string) ([]SearchHit, error) {
-	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.Since, q.Until)
+func (s *Store) runSearch(ctx context.Context, q SearchQuery, ftsExpr, sortOrder string, roles []string, sessionID string) ([]SearchHit, error) {
+	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.File, q.Branch, q.Since, q.Until)
 	ftsWhere := []string{"messages_fts MATCH ?"}
 	ftsArgs := []any{ftsExpr}
-	if q.Role != "" {
+	if sessionID != "" {
+		ftsWhere = append(ftsWhere, "messages_fts.session_id = ?")
+		ftsArgs = append(ftsArgs, sessionID)
+	}
+	if len(roles) == 1 {
 		ftsWhere = append(ftsWhere, "messages_fts.role = ?")
-		ftsArgs = append(ftsArgs, q.Role)
+		ftsArgs = append(ftsArgs, roles[0])
+	} else if len(roles) > 1 {
+		placeholders := make([]string, len(roles))
+		for i, r := range roles {
+			placeholders[i] = "?"
+			ftsArgs = append(ftsArgs, r)
+		}
+		ftsWhere = append(ftsWhere, "messages_fts.role IN ("+strings.Join(placeholders, ", ")+")")
 	}
 	allWhere := append(ftsWhere, where...)
 	allArgs := append(ftsArgs, args...)
@@ -449,7 +498,40 @@ func (s *Store) runSearch(ctx context.Context, q SearchQuery, ftsExpr string) ([
 	}
 	allArgs = append(allArgs, limit, q.Offset)
 
-	sqlStr := `
+	var sqlStr string
+	if sessionID != "" {
+		orderBy := "m.score ASC, m.seq ASC"
+		if sortOrder == SortRecent {
+			orderBy = "m.seq DESC"
+		}
+		sqlStr = `
+WITH matched AS (
+	SELECT
+		messages_fts.session_id,
+		messages_fts.seq,
+		messages_fts.role,
+		CASE
+			WHEN snippet(messages_fts, 5, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 5, '«', '»', '…', 20)
+			WHEN snippet(messages_fts, 6, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 6, '«', '»', '…', 20)
+			ELSE snippet(messages_fts, 3, '«', '»', '…', 20)
+		END AS snip,
+		bm25(messages_fts, 0.0, 0.0, 0.0, 3.0, 1.5, 1.0, 0.7) AS score
+	FROM messages_fts
+	JOIN sessions s ON s.id = messages_fts.session_id
+	WHERE ` + strings.Join(allWhere, " AND ") + `
+)
+SELECT ` + sessionColumns + `,
+	m.snip, m.role, m.seq, COUNT(*) OVER () AS hit_count, m.score
+FROM matched m
+JOIN sessions s ON s.id = m.session_id
+ORDER BY ` + orderBy + `
+LIMIT ? OFFSET ?`
+	} else {
+		orderBy := "r.score ASC, s.updated_at DESC"
+		if sortOrder == SortRecent {
+			orderBy = "s.updated_at DESC, r.score ASC"
+		}
+		sqlStr = `
 WITH matched AS (
 	SELECT
 		messages_fts.session_id,
@@ -481,8 +563,9 @@ SELECT ` + sessionColumns + `,
 FROM ranked r
 JOIN sessions s ON s.id = r.session_id
 WHERE r.rn = 1
-ORDER BY r.score ASC, s.updated_at DESC
+ORDER BY ` + orderBy + `
 LIMIT ? OFFSET ?`
+	}
 
 	rows, err := s.db.QueryContext(ctx, sqlStr, allArgs...)
 	if err != nil {
@@ -503,12 +586,11 @@ LIMIT ? OFFSET ?`
 	return out, rows.Err()
 }
 
-// GetSessionBundle fetches a full SessionBundle by exact ID, native ID, or
-// unique prefix match.
-func (s *Store) GetSessionBundle(ctx context.Context, idOrPrefix string) (*model.SessionBundle, error) {
+// ResolveSession looks up a Session by exact ID, native ID, or unique prefix.
+func (s *Store) ResolveSession(ctx context.Context, idOrPrefix string) (model.Session, error) {
 	idOrPrefix = strings.TrimSpace(idOrPrefix)
 	if idOrPrefix == "" {
-		return nil, errors.New("empty session id")
+		return model.Session{}, errors.New("empty session id")
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT "+sessionColumns+`
 FROM sessions s
@@ -516,7 +598,7 @@ WHERE s.id = ? OR s.native_id = ? OR s.id LIKE ? OR s.native_id LIKE ?
 ORDER BY s.updated_at DESC
 LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 	if err != nil {
-		return nil, err
+		return model.Session{}, err
 	}
 	defer rows.Close()
 
@@ -524,8 +606,7 @@ LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 	for rows.Next() {
 		sess, err := scanSession(rows)
 		if err != nil {
-			rows.Close()
-			return nil, err
+			return model.Session{}, err
 		}
 		if sess.ID == idOrPrefix || sess.NativeID == idOrPrefix {
 			matches = []model.Session{sess}
@@ -533,23 +614,29 @@ LIMIT 5`, idOrPrefix, idOrPrefix, idOrPrefix+"%", idOrPrefix+"%")
 		}
 		matches = append(matches, sess)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
+	if err := rows.Err(); err != nil {
+		return model.Session{}, err
 	}
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("session %q not found", idOrPrefix)
+		return model.Session{}, fmt.Errorf("session %q not found", idOrPrefix)
 	}
 	if len(matches) > 1 {
 		ids := make([]string, len(matches))
 		for i, m := range matches {
 			ids[i] = m.ID
 		}
-		return nil, fmt.Errorf("session prefix %q is ambiguous (%s)", idOrPrefix, strings.Join(ids, ", "))
+		return model.Session{}, fmt.Errorf("session prefix %q is ambiguous (%s)", idOrPrefix, strings.Join(ids, ", "))
 	}
+	return matches[0], nil
+}
 
-	sess := matches[0]
+// GetSessionBundle fetches a full SessionBundle by exact ID, native ID, or
+// unique prefix match.
+func (s *Store) GetSessionBundle(ctx context.Context, idOrPrefix string) (*model.SessionBundle, error) {
+	sess, err := s.ResolveSession(ctx, idOrPrefix)
+	if err != nil {
+		return nil, err
+	}
 	msgs, err := s.GetMessages(ctx, sess.ID)
 	if err != nil {
 		return nil, err
@@ -789,7 +876,7 @@ func (s *Store) countBy(ctx context.Context, query string) (map[string]int, erro
 	return out, rows.Err()
 }
 
-func buildSessionFilters(alias, agent, account, repo, workspace, machine string, since, until time.Time) ([]string, []any) {
+func buildSessionFilters(alias, agent, account, repo, workspace, machine, file, branch string, since, until time.Time) ([]string, []any) {
 	var where []string
 	var args []any
 	if agent != "" {
@@ -817,6 +904,14 @@ func buildSessionFilters(alias, agent, account, repo, workspace, machine string,
 		m := "%" + strings.ToLower(machine) + "%"
 		args = append(args, m, machine+"%")
 	}
+	if strings.TrimSpace(branch) != "" {
+		where = append(where, "LOWER("+alias+".git_branch) LIKE ?")
+		args = append(args, "%"+strings.ToLower(strings.TrimSpace(branch))+"%")
+	}
+	if strings.TrimSpace(file) != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid("+alias+".files_touched) THEN "+alias+".files_touched ELSE '[]' END) WHERE LOWER(value) LIKE ?)")
+		args = append(args, "%"+strings.ToLower(strings.TrimSpace(file))+"%")
+	}
 	if !since.IsZero() {
 		where = append(where, alias+".updated_at >= ?")
 		args = append(args, since.UTC().UnixMilli())
@@ -826,6 +921,48 @@ func buildSessionFilters(alias, agent, account, repo, workspace, machine string,
 		args = append(args, until.UTC().UnixMilli())
 	}
 	return where, args
+}
+
+func normalizeSearchSort(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SortRelevance:
+		return SortRelevance, nil
+	case SortRecent:
+		return SortRecent, nil
+	default:
+		return "", fmt.Errorf("unknown sort %q (supported: relevance, recent)", raw)
+	}
+}
+
+func normalizeSearchRoles(single string, many []string) ([]string, error) {
+	inputs := make([]string, 0, len(many)+1)
+	if strings.TrimSpace(single) != "" {
+		inputs = append(inputs, single)
+	}
+	inputs = append(inputs, many...)
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(inputs))
+	out := make([]string, 0, len(inputs))
+	for _, item := range inputs {
+		for _, part := range strings.Split(item, ",") {
+			key := strings.ToLower(strings.TrimSpace(part))
+			if key == "" {
+				continue
+			}
+			switch key {
+			case "user", "assistant", "tool", "system":
+				if !seen[key] {
+					seen[key] = true
+					out = append(out, key)
+				}
+			default:
+				return nil, fmt.Errorf("unknown role %q (supported: user, assistant, tool, system)", part)
+			}
+		}
+	}
+	return out, nil
 }
 
 func scanSession(r *sql.Rows, extra ...any) (model.Session, error) {
