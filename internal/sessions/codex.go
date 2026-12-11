@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/baum-ai/agentsessions/codextranscript"
 	"github.com/danhper/isess/internal/model"
-	"github.com/klauspost/compress/zstd"
 )
 
 type codexSessionMeta struct {
@@ -58,59 +58,11 @@ func (m *codexSessionMeta) isSubagent() bool {
 }
 
 func isCodexRollout(name string) bool {
-	return strings.HasPrefix(name, "rollout-") && (strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.zst"))
-}
-
-// zstdDecoders pools synchronous, low-memory zstd decoders. A default
-// zstd.NewReader starts async goroutines and allocates multi-MB history
-// buffers, which dominated daemon allocations when opening ~1k rollouts per pass.
-var zstdDecoders = sync.Pool{
-	New: func() any {
-		d, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
-		if err != nil {
-			return nil
-		}
-		return d
-	},
+	return codextranscript.IsRolloutName(name)
 }
 
 func openCodexRollout(path string) (io.ReadCloser, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.HasSuffix(path, ".jsonl.zst") {
-		return f, nil
-	}
-	dec, _ := zstdDecoders.Get().(*zstd.Decoder)
-	if dec == nil {
-		_ = f.Close()
-		return nil, errors.New("creating zstd decoder")
-	}
-	if err := dec.Reset(f); err != nil {
-		dec.Close()
-		_ = f.Close()
-		return nil, err
-	}
-	return &zstdReadCloser{dec: dec, file: f}, nil
-}
-
-type zstdReadCloser struct {
-	dec  *zstd.Decoder
-	file *os.File
-}
-
-func (z *zstdReadCloser) Read(p []byte) (int, error) { return z.dec.Read(p) }
-func (z *zstdReadCloser) Close() error {
-	if z.dec != nil {
-		if z.dec.Reset(nil) == nil {
-			zstdDecoders.Put(z.dec)
-		} else {
-			z.dec.Close()
-		}
-		z.dec = nil
-	}
-	return z.file.Close()
+	return codextranscript.OpenRollout(path)
 }
 
 // codexHeaderCache memoizes rollout session_meta by path, keyed on size and
