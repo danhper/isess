@@ -127,6 +127,16 @@ func TestQuerySQLReadOnlyAndFeatures(t *testing.T) {
 		t.Fatalf("PRAGMA table_info failed: res=%+v err=%v", res, err)
 	}
 
+	// Verify messages timestamp and partial tool_name indexes exist and are used.
+	res, err = st.QuerySQL(ctx, `EXPLAIN QUERY PLAN SELECT session_id, seq FROM messages ORDER BY timestamp DESC LIMIT 5`, SQLOptions{})
+	if err != nil || res.RowCount == 0 || !strings.Contains(strings.ToLower(res.Rows[0][3].(string)), "idx_messages_timestamp") {
+		t.Fatalf("expected idx_messages_timestamp in query plan: res=%+v err=%v", res, err)
+	}
+	res, err = st.QuerySQL(ctx, `EXPLAIN QUERY PLAN SELECT session_id, seq FROM messages WHERE tool_name = 'Bash' ORDER BY timestamp DESC LIMIT 5`, SQLOptions{})
+	if err != nil || res.RowCount == 0 || !strings.Contains(strings.ToLower(res.Rows[0][3].(string)), "idx_messages_tool_name") {
+		t.Fatalf("expected idx_messages_tool_name in query plan: res=%+v err=%v", res, err)
+	}
+
 	// Empty result returns non-nil empty slice.
 	res, err = st.QuerySQL(ctx, `SELECT id FROM sessions WHERE id = 'nope'`, SQLOptions{})
 	if err != nil || res.RowCount != 0 || res.Rows == nil {
