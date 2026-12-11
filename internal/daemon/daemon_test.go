@@ -268,7 +268,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 	if err := os.MkdirAll(logsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	txPath := filepath.Join(logsDir, "transcript_full.jsonl")
 	turn1 := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:00:00Z","content":"<USER_REQUEST>\norca live turn one\n</USER_REQUEST>"}` + "\n"
 	if err := os.WriteFile(txPath, []byte(turn1), 0o644); err != nil {
 		t.Fatal(err)
@@ -284,7 +284,7 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		return err == nil && len(hits) == 1
 	})
 
-	// Appending a second turn directly inside logs/transcript.jsonl must also trigger fsnotify
+	// Appending a second turn directly inside logs/transcript_full.jsonl must also trigger fsnotify
 	// (proving logs/ at depth 4 under <hash> was actually added to the watcher).
 	turn2 := turn1 + `{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:01:00Z","content":"<USER_REQUEST>\norca live turn two\n</USER_REQUEST>"}` + "\n"
 	if err := os.WriteFile(txPath, []byte(turn2), 0o644); err != nil {

@@ -224,9 +224,9 @@ func discoverAntigravity(roots []string, since time.Time) ([]Discovered, []strin
 			if seen[convID] {
 				continue
 			}
-			txPath := filepath.Join(brainDir, convID, ".system_generated", "logs", "transcript.jsonl")
-			info, err := os.Stat(txPath)
-			if err != nil || info.IsDir() {
+			logsDir := filepath.Join(brainDir, convID, ".system_generated", "logs")
+			txPath, info := pickAntigravityTranscript(logsDir)
+			if txPath == "" {
 				continue
 			}
 			modTime := info.ModTime().UTC()
@@ -258,6 +258,19 @@ func discoverAntigravity(roots []string, since time.Time) ([]Discovered, []strin
 	return out, nil
 }
 
+// pickAntigravityTranscript prefers Antigravity's untruncated
+// transcript_full.jsonl and falls back to the compact transcript.jsonl when
+// only the compact file is present.
+func pickAntigravityTranscript(logsDir string) (string, os.FileInfo) {
+	for _, name := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
+		p := filepath.Join(logsDir, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, info
+		}
+	}
+	return "", nil
+}
+
 func parseAntigravity(d Discovered, opts model.FinalizeOptions) (*model.SessionBundle, error) {
 	var txPath string
 	var summary *AgySummary
@@ -282,8 +295,8 @@ func parseAntigravity(d Discovered, opts model.FinalizeOptions) (*model.SessionB
 	return ParseAntigravityReader(f, d.SessionID, txPath, d.WorkingDir, d.ModifiedAt, summary, opts)
 }
 
-// ParseAntigravityReader decodes an Antigravity transcript.jsonl stream into a
-// finalized SessionBundle.
+// ParseAntigravityReader decodes an Antigravity transcript_full.jsonl (or
+// compact transcript.jsonl) stream into a finalized SessionBundle.
 func ParseAntigravityReader(
 	r io.Reader,
 	convID, txPath, workingDir string,
@@ -311,6 +324,8 @@ func ParseAntigravityReader(
 	if sess.UpdatedAt == 0 && !modifiedAt.IsZero() {
 		sess.UpdatedAt = modifiedAt.UTC().UnixMilli()
 	}
+
+	isFullTranscript := filepath.Base(txPath) == "transcript_full.jsonl"
 
 	type pendingTool struct {
 		msgIdx int
@@ -399,7 +414,7 @@ func ParseAntigravityReader(
 					name = "unknown"
 				}
 				verb := classifyToolVerb(name)
-				args := normalizeAgyToolArgs(tc.Args)
+				args := normalizeAgyToolArgs(tc.Args, !isFullTranscript)
 				if isFileVerb(verb) {
 					if p := extractFilePath(args); p != "" {
 						sess.FilesTouched = append(sess.FilesTouched, p)
@@ -485,11 +500,15 @@ func cleanAgyUserInput(raw string) (string, bool) {
 	return s, true
 }
 
-// normalizeAgyToolArgs unwraps Antigravity's double-encoded tool arguments.
-func normalizeAgyToolArgs(raw json.RawMessage) json.RawMessage {
+// normalizeAgyToolArgs validates tool arguments and, for Antigravity's compact
+// transcript.jsonl, unwraps double-encoded JSON string values.
+func normalizeAgyToolArgs(raw json.RawMessage, unwrapDoubleEncoded bool) json.RawMessage {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || !json.Valid(trimmed) {
 		return json.RawMessage(`{}`)
+	}
+	if !unwrapDoubleEncoded {
+		return trimmed
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil || len(obj) == 0 {
@@ -500,8 +519,9 @@ func normalizeAgyToolArgs(raw json.RawMessage) json.RawMessage {
 	for k, v := range obj {
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
-			allJSONStrings = false
-			continue
+			// Compact transcript.jsonl double-encodes every arg value as a JSON
+			// string, so any non-string value indicates native JSON args.
+			return trimmed
 		}
 		if inner := bytes.TrimSpace([]byte(s)); len(inner) > 0 && json.Valid(inner) {
 			decoded[k] = inner
