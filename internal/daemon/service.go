@@ -92,6 +92,8 @@ func (e serviceEnv) installService(binPath, configPath, logDir string) (string, 
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>MaterializeDatalessFiles</key>
+  <true/>
   <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>
