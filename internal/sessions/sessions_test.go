@@ -337,3 +337,62 @@ func TestAntigravityOrcaContainerAndSummariesDB(t *testing.T) {
 		t.Fatalf("unexpected messages: %+v", b.Messages)
 	}
 }
+
+func TestAntigravityPrefersFullTranscript(t *testing.T) {
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "antigravity-cli")
+	logDir := filepath.Join(root, "brain", "conv-full", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	compact := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-09T10:00:00Z","content":"<USER_REQUEST>\nShow full output\n</USER_REQUEST>"}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-09T10:00:01Z","model":"gemini-4","content":"truncated <truncated 5000 bytes>","truncated_fields":["content"]}` + "\n"
+	full := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-09T10:00:00Z","content":"<USER_REQUEST>\nShow full output\n</USER_REQUEST>"}` + "\n" +
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-09T10:00:01Z","model":"gemini-4","content":"complete untruncated reply","tool_calls":[{"name":"edit_file","args":{"Path":"/work/config.json","Target":"\"old\"","Replacement":"\"new\""}}]}` + "\n" +
+		`{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-12-09T10:00:02Z","content":"Created At: 2026-12-09T10:00:02Z\nCompleted At: 2026-12-09T10:00:02Z\nfull tool output"}` + "\n"
+
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(compact), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+	if err := os.WriteFile(fullPath, []byte(full), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
+		Agents:           []string{model.AgentAntigravity},
+		AntigravityRoots: []string{root},
+	})
+	if len(warns) != 0 || len(found) != 1 {
+		t.Fatalf("DiscoverAll: found=%d warns=%v", len(found), warns)
+	}
+	if found[0].Path != fullPath {
+		t.Fatalf("discovered Path = %q, want %q", found[0].Path, fullPath)
+	}
+
+	b, err := sessions.Parse(found[0], model.FinalizeOptions{
+		MachineID:      "m1",
+		KeepToolInput:  true,
+		KeepToolOutput: true,
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if b.Session.SourcePath != fullPath {
+		t.Fatalf("SourcePath = %q, want %q", b.Session.SourcePath, fullPath)
+	}
+	if b.Session.MessageCount != 3 {
+		t.Fatalf("MessageCount = %d, want 3", b.Session.MessageCount)
+	}
+	if b.Messages[1].Content != "complete untruncated reply" {
+		t.Fatalf("assistant content = %q, want untruncated reply", b.Messages[1].Content)
+	}
+	// Native quoted JSON string args in transcript_full.jsonl must not be stripped.
+	if !strings.Contains(b.Messages[2].ToolInput, `"old"`) || !strings.Contains(b.Messages[2].ToolInput, `"new"`) {
+		t.Fatalf("ToolInput lost literal quotes: %q", b.Messages[2].ToolInput)
+	}
+	if b.Messages[2].ToolOutput != "full tool output" {
+		t.Fatalf("ToolOutput = %q, want %q", b.Messages[2].ToolOutput, "full tool output")
+	}
+}

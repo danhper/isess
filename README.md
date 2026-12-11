@@ -161,7 +161,7 @@ Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `co
 
 ## Architecture
 
-- **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/logs/transcript.jsonl`).
+- **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/.system_generated/logs/transcript_full.jsonl`).
 - **`internal/model/`** — Canonical normalized `Session`, `Message`, and `SessionBundle` types, content hashing, workspace/repo inference, and agent slug normalization.
 - **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
 - **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, atomic `folder` and pure-Go SigV4 `s3` (AWS S3 / R2 / MinIO / B2 / S3-compatible) stores, and optional client-side `age` encryption + OS keychain helpers.
