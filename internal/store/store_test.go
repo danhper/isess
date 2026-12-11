@@ -211,3 +211,137 @@ func TestStoreSearchesFullToolInput(t *testing.T) {
 		t.Fatalf("GetMessages did not round-trip ToolInput/ToolOutput: %+v err=%v", msgs, err)
 	}
 }
+
+func TestStoreFileBranchSortSessionAndMultiRole(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	// Older session: higher BM25 score for "oauth" (appears in title + multiple messages).
+	older := &model.SessionBundle{
+		Session: &model.Session{
+			ID:           "claude_code:old-oauth",
+			Agent:        "claude_code",
+			NativeID:     "old-oauth",
+			MachineID:    "m1",
+			Title:        "OAuth token refresh",
+			RepoName:     "org/app",
+			GitBranch:    "feat/oauth-refresh",
+			StartedAt:    base,
+			UpdatedAt:    base + 1000,
+			MessageCount: 4,
+			FilesTouched: []string{"internal/auth/oauth.go", "internal/store/store.go"},
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "Fix oauth token refresh oauth flow", Timestamp: base},
+			{Seq: 2, Role: "tool", ToolName: "Bash", ToolSummary: "go test ./internal/auth (oauth)", Timestamp: base + 300},
+			{Seq: 3, Role: "assistant", Content: "Updated oauth retry handling", Timestamp: base + 600},
+			{Seq: 4, Role: "user", Content: "Confirm oauth works with PKCE", Timestamp: base + 1000},
+		},
+	}
+	older.Session.ContentHash = model.ComputeHash(older)
+
+	// Newer session: lower BM25 score for "oauth" (only one mention in body, not title).
+	newer := &model.SessionBundle{
+		Session: &model.Session{
+			ID:           "codex:new-misc",
+			Agent:        "codex",
+			NativeID:     "new-misc",
+			MachineID:    "m1",
+			Title:        "General cleanup",
+			RepoName:     "org/app",
+			GitBranch:    "chore/cleanup",
+			StartedAt:    base + 50000,
+			UpdatedAt:    base + 60000,
+			MessageCount: 2,
+			FilesTouched: []string{"README.md"},
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "Clean up lint warnings across several packages and docs", Timestamp: base + 50000},
+			{Seq: 2, Role: "assistant", Content: "Also left a brief note about oauth in the changelog", Timestamp: base + 60000},
+		},
+	}
+	newer.Session.ContentHash = model.ComputeHash(newer)
+
+	for _, b := range []*model.SessionBundle{older, newer} {
+		if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// ListSessions --file and --branch filters (case-insensitive substring).
+	listByFile, err := st.ListSessions(ctx, ListQuery{File: "STORE.GO"})
+	if err != nil || len(listByFile) != 1 || listByFile[0].ID != "claude_code:old-oauth" {
+		t.Fatalf("ListSessions(file=STORE.GO): %+v err=%v", listByFile, err)
+	}
+	listByBranch, err := st.ListSessions(ctx, ListQuery{Branch: "CLEANUP"})
+	if err != nil || len(listByBranch) != 1 || listByBranch[0].ID != "codex:new-misc" {
+		t.Fatalf("ListSessions(branch=CLEANUP): %+v err=%v", listByBranch, err)
+	}
+
+	// Search --file and --branch filters.
+	hits, err := st.Search(ctx, SearchQuery{Query: "oauth", File: "readme.md"})
+	if err != nil || len(hits) != 1 || hits[0].Session.ID != "codex:new-misc" {
+		t.Fatalf("Search(file=readme.md): %+v err=%v", hits, err)
+	}
+	hits, err = st.Search(ctx, SearchQuery{Query: "oauth", Branch: "feat/oauth"})
+	if err != nil || len(hits) != 1 || hits[0].Session.ID != "claude_code:old-oauth" {
+		t.Fatalf("Search(branch=feat/oauth): %+v err=%v", hits, err)
+	}
+
+	// Search --sort relevance vs recent across sessions.
+	relHits, err := st.Search(ctx, SearchQuery{Query: "oauth", Sort: SortRelevance})
+	if err != nil || len(relHits) != 2 || relHits[0].Session.ID != "claude_code:old-oauth" {
+		t.Fatalf("Search(sort=relevance): expected old-oauth first, got %+v err=%v", relHits, err)
+	}
+	recHits, err := st.Search(ctx, SearchQuery{Query: "oauth", Sort: SortRecent})
+	if err != nil || len(recHits) != 2 || recHits[0].Session.ID != "codex:new-misc" {
+		t.Fatalf("Search(sort=recent): expected new-misc first, got %+v err=%v", recHits, err)
+	}
+	if _, err := st.Search(ctx, SearchQuery{Query: "oauth", Sort: "bogus"}); err == nil {
+		t.Fatalf("expected error for invalid --sort")
+	}
+
+	// Search --session returns ALL matching messages (not collapsed to 1) via prefix lookup.
+	sessHits, err := st.Search(ctx, SearchQuery{Query: "oauth", Session: "old-oa"})
+	if err != nil {
+		t.Fatalf("Search(session=old-oa): %v", err)
+	}
+	if len(sessHits) != 4 {
+		t.Fatalf("expected 4 matching messages in session, got %d: %+v", len(sessHits), sessHits)
+	}
+	for _, h := range sessHits {
+		if h.HitCount != 4 || h.Session.ID != "claude_code:old-oauth" {
+			t.Fatalf("unexpected hit metadata: %+v", h)
+		}
+	}
+
+	// Within --session, --sort recent orders by seq DESC.
+	sessRecent, err := st.Search(ctx, SearchQuery{Query: "oauth", Session: "old-oauth", Sort: SortRecent})
+	if err != nil || len(sessRecent) != 4 {
+		t.Fatalf("Search(session, sort=recent): %+v err=%v", sessRecent, err)
+	}
+	if sessRecent[0].MatchSeq != 4 || sessRecent[1].MatchSeq != 3 || sessRecent[2].MatchSeq != 2 || sessRecent[3].MatchSeq != 1 {
+		t.Fatalf("expected seq 4,3,2,1 with --session --sort recent, got %d,%d,%d,%d",
+			sessRecent[0].MatchSeq, sessRecent[1].MatchSeq, sessRecent[2].MatchSeq, sessRecent[3].MatchSeq)
+	}
+
+	// Multi-role filtering in Search.
+	roleHits, err := st.Search(ctx, SearchQuery{Query: "oauth", Session: "old-oauth", Role: "user,assistant", Sort: SortRecent})
+	if err != nil || len(roleHits) != 3 {
+		t.Fatalf("Search(role=user,assistant): expected 3 hits, got %d (%+v) err=%v", len(roleHits), roleHits, err)
+	}
+	for _, h := range roleHits {
+		if h.MatchRole == "tool" {
+			t.Fatalf("did not expect tool role in user,assistant filter: %+v", h)
+		}
+	}
+	if _, err := st.Search(ctx, SearchQuery{Query: "oauth", Role: "invalid"}); err == nil {
+		t.Fatalf("expected error for unknown role")
+	}
+}

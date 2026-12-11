@@ -849,3 +849,162 @@ func TestStatusShowsConfigPathAndUnconfiguredCandidates(t *testing.T) {
 		t.Fatalf("did not expect unconfigured candidates once all are configured:\n%s", out)
 	}
 }
+
+func TestSearchSessionSortFileBranchAndSQLCLI(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC).UnixMilli()
+	s1 := &model.SessionBundle{
+		Session: &model.Session{
+			ID:           "claude_code:alpha-111",
+			Agent:        "claude_code",
+			NativeID:     "alpha-111",
+			MachineID:    "m1",
+			MachineName:  "devbox",
+			Title:        "Caching caching caching",
+			RepoName:     "danhper/isess",
+			GitBranch:    "feat/cache",
+			StartedAt:    now - 50000,
+			UpdatedAt:    now - 40000,
+			MessageCount: 3,
+			FilesTouched: []string{"internal/store/store.go"},
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "Implement caching for queries", Timestamp: now - 50000},
+			{Seq: 2, Role: "tool", ToolName: "Bash", ToolSummary: "go test caching", Timestamp: now - 45000},
+			{Seq: 3, Role: "assistant", Content: "Added caching layer with tests", Timestamp: now - 40000},
+		},
+	}
+	s1.Session.ContentHash = model.ComputeHash(s1)
+
+	s2 := &model.SessionBundle{
+		Session: &model.Session{
+			ID:           "codex:beta-222",
+			Agent:        "codex",
+			NativeID:     "beta-222",
+			MachineID:    "m1",
+			MachineName:  "devbox",
+			Title:        "Docs update",
+			RepoName:     "danhper/isess",
+			GitBranch:    "docs/readme",
+			StartedAt:    now - 1000,
+			UpdatedAt:    now,
+			MessageCount: 1,
+			FilesTouched: []string{"README.md"},
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "Mention caching briefly in docs", Timestamp: now},
+		},
+	}
+	s2.Session.ContentHash = model.ComputeHash(s2)
+
+	for _, b := range []*model.SessionBundle{s1, s2} {
+		if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+
+	runCmd := func(stdin string, args ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetIn(strings.NewReader(stdin))
+		cmd.SetArgs(append([]string{"--db", dbPath}, args...))
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// list --file and --branch
+	out, err := runCmd("", "list", "--file", "store.go")
+	if err != nil || !strings.Contains(out, "Caching caching caching") || strings.Contains(out, "Docs update") {
+		t.Fatalf("list --file: out=%q err=%v", out, err)
+	}
+	out, err = runCmd("", "list", "--branch", "docs/readme")
+	if err != nil || !strings.Contains(out, "Docs update") || strings.Contains(out, "Caching caching caching") {
+		t.Fatalf("list --branch: out=%q err=%v", out, err)
+	}
+
+	// search --sort recent puts beta-222 before alpha-111
+	out, err = runCmd("", "search", "caching", "--sort", "recent", "--json")
+	if err != nil {
+		t.Fatalf("search --sort recent: %v", err)
+	}
+	var hits []store.SearchHit
+	if err := json.Unmarshal([]byte(out), &hits); err != nil {
+		t.Fatalf("unmarshal search json: %v\n%s", err, out)
+	}
+	if len(hits) != 2 || hits[0].Session.ID != "codex:beta-222" {
+		t.Fatalf("expected beta-222 first under --sort recent, got %+v", hits)
+	}
+
+	// search --session lists all matching messages in one session
+	out, err = runCmd("", "search", "caching", "--session", "alpha-111", "--role", "user,assistant")
+	if err != nil {
+		t.Fatalf("search --session: %v", err)
+	}
+	if !strings.Contains(out, "#1 user:") || !strings.Contains(out, "#3 assistant:") || strings.Contains(out, "#2 tool:") {
+		t.Fatalf("unexpected search --session output:\n%s", out)
+	}
+
+	// sql --schema works even if DB doesn't exist
+	missingCmd := NewRootCmd()
+	var schemaBuf bytes.Buffer
+	missingCmd.SetOut(&schemaBuf)
+	missingCmd.SetErr(&schemaBuf)
+	missingCmd.SetArgs([]string{"--db", filepath.Join(t.TempDir(), "nonexistent.db"), "sql", "--schema"})
+	if err := missingCmd.Execute(); err != nil {
+		t.Fatalf("sql --schema: %v", err)
+	}
+	if !strings.Contains(schemaBuf.String(), "CREATE TABLE sessions") || !strings.Contains(schemaBuf.String(), "messages_fts") {
+		t.Fatalf("unexpected schema output:\n%s", schemaBuf.String())
+	}
+
+	// sql table output + truncation notices
+	out, err = runCmd("", "sql", "--max-rows", "1", "--max-cell-chars", "5", "SELECT id, title FROM sessions ORDER BY id")
+	if err != nil {
+		t.Fatalf("sql table: %v", err)
+	}
+	if !strings.Contains(out, "showing first 1 rows") || !strings.Contains(out, "cells truncated at 5 chars") {
+		t.Fatalf("expected truncation footers in sql table output:\n%s", out)
+	}
+
+	// sql --json
+	out, err = runCmd("", "sql", "--json", "SELECT id, git_branch FROM sessions ORDER BY updated_at DESC")
+	if err != nil {
+		t.Fatalf("sql --json: %v", err)
+	}
+	var sqlRes store.SQLResult
+	if err := json.Unmarshal([]byte(out), &sqlRes); err != nil {
+		t.Fatalf("unmarshal sql json: %v\n%s", err, out)
+	}
+	if sqlRes.RowCount != 2 || sqlRes.Rows[0][0] != "codex:beta-222" || sqlRes.Rows[0][1] != "docs/readme" {
+		t.Fatalf("unexpected sql --json result: %+v", sqlRes)
+	}
+
+	// sql --tsv via piped stdin
+	out, err = runCmd("SELECT id, git_branch FROM sessions WHERE git_branch = 'feat/cache'\n", "sql", "--tsv")
+	if err != nil {
+		t.Fatalf("sql --tsv stdin: %v", err)
+	}
+	if !strings.Contains(out, "id\tgit_branch\nclaude_code:alpha-111\tfeat/cache\n") {
+		t.Fatalf("unexpected sql --tsv output:\n%s", out)
+	}
+
+	// sql rejects writes and invalid flag combos
+	if _, err := runCmd("", "sql", "DELETE FROM sessions"); err == nil {
+		t.Fatalf("expected sql write query to fail")
+	}
+	if _, err := runCmd("", "sql", "--json", "--tsv", "SELECT 1"); err == nil {
+		t.Fatalf("expected --json --tsv to fail")
+	}
+	if _, err := runCmd("", "sql", "--max-rows", "-1", "SELECT 1"); err == nil {
+		t.Fatalf("expected negative --max-rows to fail")
+	}
+}

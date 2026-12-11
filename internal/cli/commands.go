@@ -172,9 +172,9 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 }
 
 type sessionFilterFlags struct {
-	agent, account, repo, workspace, machine, sinceStr, untilStr string
-	limit                                                        int
-	here, asJSON, asFZF                                          bool
+	agent, account, repo, workspace, machine, file, branch, sinceStr, untilStr string
+	limit                                                                      int
+	here, asJSON, asFZF                                                        bool
 }
 
 func (f *sessionFilterFlags) bind(cmd *cobra.Command, defaultLimit int, limitDesc string) {
@@ -184,6 +184,8 @@ func (f *sessionFilterFlags) bind(cmd *cobra.Command, defaultLimit int, limitDes
 	cmd.Flags().StringVar(&f.repo, "repo", "", "filter by repository name substring")
 	cmd.Flags().StringVar(&f.workspace, "workspace", "", "filter by workspace path substring")
 	cmd.Flags().StringVar(&f.machine, "machine", "", "filter by machine name or id")
+	cmd.Flags().StringVar(&f.file, "file", "", "filter by touched file path substring")
+	cmd.Flags().StringVar(&f.branch, "branch", "", "filter by git branch substring")
 	cmd.Flags().StringVar(&f.sinceStr, "since", "", "sessions updated since (e.g. 7d, 24h, 2026-12-01)")
 	cmd.Flags().StringVar(&f.untilStr, "until", "", "sessions updated before")
 	cmd.Flags().IntVarP(&f.limit, "limit", "n", defaultLimit, limitDesc)
@@ -204,7 +206,8 @@ func (f *sessionFilterFlags) resolve() (repo string, since, until time.Time, err
 
 func newSearchCmd(flags *appFlags) *cobra.Command {
 	var f sessionFilterFlags
-	var role string
+	var roles []string
+	var sessionID, sortOrder string
 	var refresh bool
 
 	cmd := &cobra.Command{
@@ -241,7 +244,11 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				Repo:      resolvedRepo,
 				Workspace: f.workspace,
 				Machine:   f.machine,
-				Role:      role,
+				File:      f.file,
+				Branch:    f.branch,
+				Session:   sessionID,
+				Roles:     roles,
+				Sort:      sortOrder,
 				Since:     since,
 				Until:     until,
 				Limit:     f.limit,
@@ -268,7 +275,29 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			if len(hits) == 0 {
-				fmt.Fprintln(out, "No matching sessions.")
+				if strings.TrimSpace(sessionID) != "" {
+					fmt.Fprintln(out, "No matching messages.")
+				} else {
+					fmt.Fprintln(out, "No matching sessions.")
+				}
+				return nil
+			}
+			if strings.TrimSpace(sessionID) != "" {
+				s := hits[0].Session
+				title := nonEmpty(s.Title, "(untitled)")
+				repoLabel := nonEmpty(s.RepoName, s.WorkspacePath)
+				fmt.Fprintf(out, "[%s] %s  %s  (%s)  %s  [%d hits]\n",
+					formatAgentLabel(s.Agent, s.Account),
+					shortID(s.ID),
+					formatTimestamp(s.UpdatedAt),
+					repoLabel,
+					title,
+					hits[0].HitCount,
+				)
+				for _, h := range hits {
+					snip := sanitizeFZF(h.Snippet)
+					fmt.Fprintf(out, "    #%d %s: %s\n", h.MatchSeq, h.MatchRole, snip)
+				}
 				return nil
 			}
 			for _, h := range hits {
@@ -289,8 +318,10 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			return nil
 		},
 	}
-	f.bind(cmd, 25, "maximum sessions to return")
-	cmd.Flags().StringVar(&role, "role", "", "filter matching message role (user, assistant, tool, system)")
+	f.bind(cmd, 25, "maximum results to return")
+	cmd.Flags().StringSliceVar(&roles, "role", nil, "filter matching message roles (user, assistant, tool, system)")
+	cmd.Flags().StringVar(&sessionID, "session", "", "search within one session (ID or unique prefix) and list all matching messages")
+	cmd.Flags().StringVar(&sortOrder, "sort", store.SortRelevance, "sort order: relevance (BM25) or recent")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "run a quick incremental index before searching")
 	return cmd
 }
@@ -328,6 +359,8 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				Repo:        resolvedRepo,
 				Workspace:   f.workspace,
 				Machine:     f.machine,
+				File:        f.file,
+				Branch:      f.branch,
 				Since:       since,
 				Until:       until,
 				MinMessages: minMsgs,
@@ -354,7 +387,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 				return nil
 			}
 			if len(sessions) == 0 {
-				if f.agent != "" || f.account != "" || resolvedRepo != "" || f.workspace != "" || f.machine != "" || !since.IsZero() || !until.IsZero() {
+				if f.agent != "" || f.account != "" || resolvedRepo != "" || f.workspace != "" || f.machine != "" || f.file != "" || f.branch != "" || !since.IsZero() || !until.IsZero() {
 					fmt.Fprintln(out, "No matching sessions.")
 				} else {
 					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")

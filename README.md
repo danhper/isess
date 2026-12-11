@@ -46,15 +46,20 @@ isess index
 
 # Full-text search across all machines (or --here for the current git repo)
 isess search "sqlite fts5" --agent claude --since 30d
-isess search "sync" --here
+isess search "sync" --here --sort recent
+isess search "auth" --session <id-or-prefix>      # list all matching turns in one session
 
 # Interactive fuzzy search with fzf
 isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview 'isess show {1}'
 
-# Browse recent sessions and inspect one (with optional slicing/filtering)
-isess list --here
+# Browse recent sessions (optionally filtered by file or branch) and inspect one
+isess list --here --file store.go --branch feat/
 isess show <id-or-prefix> --markdown --tail 20
 isess show <id-or-prefix> --from 10 --to 30 --tools --thinking
+
+# Run ad-hoc read-only SQL queries when you need custom joins or aggregations
+isess sql --schema
+isess sql "SELECT repo_name, COUNT(*) AS sessions FROM sessions GROUP BY repo_name ORDER BY sessions DESC"
 
 # Manage the isess Agent Skill (SKILL.md) separately from setup
 isess skill install            # interactive agent picker (or --agent claude,codex,cursor,agy / --all)

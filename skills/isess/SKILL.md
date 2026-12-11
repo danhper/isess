@@ -39,6 +39,7 @@ description: >-
      isess show <id-prefix> --markdown --role user,assistant
      ```
    - `isess search "<query>" --json` returns `match_seq` for each hit so you can jump directly around a match with `--from <seq-5> --to <seq+10>`.
+   - To list every matching turn inside a single long session instead of just the top hit, run `isess search "<query>" --session <id-prefix>`.
 
 3. **Include extra detail only when needed**:
    - Pass `--tools` to include compact tool-call summaries (off by default).
@@ -55,10 +56,29 @@ description: >-
 | `--agent <name>` | `list`, `search` | Filter by agent: `claude`, `codex`, `cursor`, `agy` |
 | `--account <name>` | `list`, `search` | Filter by named account configured in `[[index.sources]]` (e.g. `work`, `personal`) |
 | `--machine <name>` | `list`, `search` | Filter by computer name or machine ID |
+| `--file <substr>` | `list`, `search` | Filter by touched file path substring |
+| `--branch <substr>` | `list`, `search` | Filter by git branch substring |
 | `--since` / `--until` | `list`, `search` | Time window (`24h`, `7d`, `2026-12-01`, or RFC3339) |
-| `--role <roles>` | `search`, `show` | Filter by role (`user`, `assistant`, `tool`, `system`) |
+| `--role <roles>` | `search`, `show` | Filter by role(s) (`user`, `assistant`, `tool`, `system`, comma-separated) |
+| `--session <id>` | `search` | Search within one session (ID or prefix) and list all matching messages |
+| `--sort <order>` | `search` | Sort results by `relevance` (default, BM25) or `recent` |
 | `--include-empty` | `list` | Include 0-message sessions (hidden by default) |
-| `--refresh` | `search` | Run a fast incremental local index before searching |
+| `--refresh` | `search`, `sql` | Run a fast incremental local index before querying |
+
+## Read-Only SQL Escape Hatch (`isess sql`)
+
+Use `list`, `search`, and `show` first for normal lookups. When you need a query those commands cannot express — such as cross-turn `AND` within one session, searching raw `tool_input`/`tool_output`/`thinking`, exact `LIKE` substring matching, or aggregations (`DISTINCT repo_name`, token totals, counts by model/branch) — use `isess sql`:
+
+```sh
+# Inspect tables, columns, timestamp units, and FTS5 notes on demand
+isess sql --schema
+
+# Run a single read-only SQL query (mode=ro + PRAGMA query_only = ON)
+isess sql "SELECT repo_name, COUNT(*) AS n FROM sessions GROUP BY repo_name ORDER BY n DESC"
+isess sql --json "SELECT id, title FROM sessions WHERE model LIKE '%opus%' ORDER BY updated_at DESC LIMIT 10"
+```
+
+- Output is capped by default (`--max-rows 100`, `--max-cell-chars 500`); pass `0` to lift a cap, or `--json` / `--tsv` for machine-readable output.
 
 ## Troubleshooting Stale Results
 

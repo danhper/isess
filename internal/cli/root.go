@@ -80,6 +80,7 @@ func NewRootCmd() *cobra.Command {
 		newSearchCmd(flags),
 		newListCmd(flags),
 		newShowCmd(flags),
+		newSQLCmd(flags),
 		newStatusCmd(flags),
 		newDaemonCmd(flags),
 		newServiceCmd(flags),
