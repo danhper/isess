@@ -7,6 +7,8 @@
 
 The archive lives in a folder you already sync (Dropbox, iCloud, Syncthing) or an S3 bucket, encrypted if you want. Your old sessions survive even if an agent cleans them up or a laptop dies, and you can search them without the other machines being on.
 
+Your data stays yours: no server, no account, no telemetry. Sessions only go where you point the sync.
+
 ## Setup with a Coding Agent
 
 The easiest way to install and configure `isess` is to let your coding agent (Claude Code, Codex, Cursor, …) do it. Copy and paste this prompt:
