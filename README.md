@@ -3,7 +3,9 @@
 [![CI](https://github.com/danhper/isess/actions/workflows/ci.yml/badge.svg)](https://github.com/danhper/isess/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Index, full-text search, and sync coding-agent sessions from **Claude Code**, **Codex**, **Cursor** (IDE + Agent CLI), and **Antigravity (`agy`)** across computers into a local **SQLite + FTS5** database.
+`isess` collects your coding-agent sessions from all your computers into one archive and lets you (or your agent) search it.
+
+The archive lives in a folder you already sync (Dropbox, iCloud, Syncthing) or an S3 bucket, encrypted if you want. Your old sessions survive even if an agent cleans them up or a laptop dies, and you can search them without the other machines being on.
 
 ## Setup with a Coding Agent
 
