@@ -311,3 +311,66 @@ func TestDaemonWatchesNewlyCreatedOrcaAgySessionLogs(t *testing.T) {
 		t.Fatalf("timed out waiting for daemon shutdown")
 	}
 }
+
+func TestDaemonLogsPullErrorDetailsAndDeduplicates(t *testing.T) {
+	tmp := t.TempDir()
+	syncDir := filepath.Join(tmp, "sync")
+	peerDeltas := filepath.Join(syncDir, "v1", "machines", "peer-machine", "deltas")
+	if err := os.MkdirAll(peerDeltas, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write 6 corrupt gzip deltas to exercise both detail logging and the 5-error cap.
+	for i := 1; i <= 6; i++ {
+		name := filepath.Join(peerDeltas, "20261211T0"+string(rune('0'+i))+"0000Z-deadbeef.jsonl.gz")
+		if err := os.WriteFile(name, []byte("not-a-valid-gzip-stream"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.MachineID = "mach-pull-err-test"
+	cfg.MachineName = "pull-err-test"
+	cfg.DBPath = filepath.Join(tmp, "data", "index.db")
+	cfg.Index.Agents = []string{"claude"}
+	cfg.Index.Sources = []config.SourceConfig{
+		{Agent: "claude", Name: "default", Paths: []string{filepath.Join(tmp, "empty-claude")}},
+	}
+	cfg.Sync = config.SyncConfig{
+		Backend:          "folder",
+		FolderPath:       syncDir,
+		CompactThreshold: 25,
+	}
+	cfg.Daemon = config.DaemonConfig{
+		DebounceSeconds:  1,
+		SweepIntervalSec: 3600,
+		SyncIntervalSec:  1,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d := startDaemon(t, ctx, cfg)
+
+	// Wait for at least two sync passes to confirm errors are logged once, not spammed.
+	d.wait(t, 20*time.Second, "two sync passes with pull errors", func() bool {
+		return strings.Count(d.logs.String(), "errors=6") >= 2
+	})
+
+	cancel()
+	select {
+	case err := <-d.errCh:
+		if err != nil {
+			t.Fatalf("daemon returned error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for daemon shutdown")
+	}
+
+	logs := d.logs.String()
+	if got := strings.Count(logs, "sync pull error: decode v1/machines/peer-machine/deltas/"); got != 5 {
+		t.Fatalf("expected 5 deduplicated pull error detail lines, got %d:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, "sync pull error: ... and 1 more"); got != 1 {
+		t.Fatalf("expected 1 truncation summary line, got %d:\n%s", got, logs)
+	}
+}

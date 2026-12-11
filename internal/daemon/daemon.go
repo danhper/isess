@@ -80,6 +80,10 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		fmt.Fprintf(logOut, "%s [isess] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
 	}
 
+	if err := enableDatalessMaterialization(); err != nil {
+		logf("warning: could not enable dataless file materialization: %v", err)
+	}
+
 	profiling := startPprof(logf) != ""
 
 	watcher, err := fsnotify.NewWatcher()
@@ -166,6 +170,7 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 		}
 	}
 
+	var lastPullErrSig string
 	runSync := func(forceRetry bool) {
 		eng := ensureSyncEngine(forceRetry)
 		if eng == nil {
@@ -190,6 +195,22 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			logf("sync pulled=%d pushed=%d compacted=%v errors=%d (%dms)",
 				rep.Pull.SessionsUpdated, rep.Push.SessionsPushed,
 				rep.Push.Compacted, len(rep.Pull.Errors), rep.DurationMs)
+		}
+		if len(rep.Pull.Errors) == 0 {
+			lastPullErrSig = ""
+			return
+		}
+		sig := strings.Join(rep.Pull.Errors, "\n")
+		if sig != lastPullErrSig {
+			const maxLoggedPullErrors = 5
+			shown := min(len(rep.Pull.Errors), maxLoggedPullErrors)
+			for _, perr := range rep.Pull.Errors[:shown] {
+				logf("sync pull error: %s", perr)
+			}
+			if extra := len(rep.Pull.Errors) - shown; extra > 0 {
+				logf("sync pull error: ... and %d more", extra)
+			}
+			lastPullErrSig = sig
 		}
 	}
 

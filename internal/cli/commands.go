@@ -145,6 +145,9 @@ func newSyncCmd(flags *appFlags) *cobra.Command {
 				}
 				fmt.Fprintf(out, "Pulled %d updated from %d objects (errors=%d)\n",
 					rep.SessionsUpdated, rep.ObjectsRead, len(rep.Errors))
+				for _, e := range rep.Errors {
+					fmt.Fprintf(out, "  warn: %s\n", e)
+				}
 				return nil
 			}
 

@@ -267,3 +267,39 @@ func TestInstallServiceLinuxRestartsUnit(t *testing.T) {
 		t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
 	}
 }
+
+func TestInstallServiceDarwinEnablesMaterializeDatalessFiles(t *testing.T) {
+	home := t.TempDir()
+	logDir := filepath.Join(home, "logs")
+
+	var calls []recordedCall
+	env := serviceEnv{
+		goos:    "darwin",
+		homeDir: func() (string, error) { return home, nil },
+		getuid:  func() int { return 501 },
+		runCombined: func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, recordedCall{name: name, args: args})
+			return nil, nil
+		},
+	}
+
+	svcPath, err := env.installService("/Users/test/.local/bin/isess", "", logDir)
+	if err != nil {
+		t.Fatalf("installService: %v", err)
+	}
+	raw, err := os.ReadFile(svcPath)
+	if err != nil {
+		t.Fatalf("reading plist %s: %v", svcPath, err)
+	}
+	plist := string(raw)
+	if !strings.Contains(plist, "<key>MaterializeDatalessFiles</key>\n  <true/>") {
+		t.Fatalf("plist missing MaterializeDatalessFiles=true:\n%s", plist)
+	}
+	wantCalls := []recordedCall{
+		{name: "launchctl", args: []string{"bootout", "gui/501", svcPath}},
+		{name: "launchctl", args: []string{"bootstrap", "gui/501", svcPath}},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
+	}
+}
