@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/baum-ai/agentsessions/cursortranscript"
+	"github.com/baum-ai/agentsessions/sqliteread"
 	"github.com/danhper/isess/internal/model"
 )
 
@@ -19,11 +20,7 @@ const kindCursorCLI = "cursor_cli"
 
 // DefaultCursorStorePath returns Cursor's global SQLite conversation store path.
 func DefaultCursorStorePath() string {
-	cfgDir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(cfgDir, "Cursor", "User", "globalStorage", "state.vscdb")
+	return cursortranscript.DefaultStorePath()
 }
 
 type cursorComposerPayload struct {
@@ -191,11 +188,11 @@ func cachedCursorStore(storePath string, info os.FileInfo, since time.Time, seen
 }
 
 func discoverCursorStore(storePath string, fileMod, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {
-	db, cleanup, err := openSQLiteRO(storePath)
+	db, err := sqliteread.Open(storePath)
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
+	defer db.Close()
 
 	type headerInfo struct {
 		title         string
@@ -205,51 +202,47 @@ func discoverCursorStore(storePath string, fileMod, since time.Time, seenIDs map
 		isSubagent    bool
 	}
 	headers := map[string]headerInfo{}
-	if rows, err := db.Query(`SELECT composerId, createdAt, lastUpdatedAt, isSubagent, value FROM composerHeaders`); err == nil {
-		for rows.Next() {
-			var id string
-			var createdAt, updatedAt, isSub sql.NullInt64
-			var val []byte
-			if rows.Scan(&id, &createdAt, &updatedAt, &isSub, &val) != nil || id == "" {
-				continue
+	if _, ok := db.Table("composerHeaders"); ok {
+		_ = db.Scan("composerHeaders", func(row sqliteread.Row) error {
+			id, ok := row.Text("composerId")
+			if !ok || id == "" {
+				return nil
 			}
 			hi := headerInfo{
-				createdAt:     createdAt.Int64,
-				lastUpdatedAt: updatedAt.Int64,
-				isSubagent:    isSub.Int64 != 0,
+				createdAt:     rowInt64(row, "createdAt"),
+				lastUpdatedAt: rowInt64(row, "lastUpdatedAt"),
+				isSubagent:    rowInt64(row, "isSubagent") != 0,
 			}
-			var hv struct {
-				Name                string             `json:"name"`
-				WorkspaceIdentifier *cursorWorkspaceID `json:"workspaceIdentifier"`
-			}
-			if len(val) > 0 && json.Unmarshal(val, &hv) == nil {
-				hi.title = hv.Name
-				hi.workingDir = hv.WorkspaceIdentifier.filePath()
+			if raw, ok := row.Text("value"); ok && raw != "" {
+				var hv struct {
+					Name                string             `json:"name"`
+					WorkspaceIdentifier *cursorWorkspaceID `json:"workspaceIdentifier"`
+				}
+				if json.Unmarshal([]byte(raw), &hv) == nil {
+					hi.title = hv.Name
+					hi.workingDir = hv.WorkspaceIdentifier.filePath()
+				}
 			}
 			headers[id] = hi
-		}
-		rows.Close()
+			return nil
+		})
 	}
 
 	composers := map[string]*cursorComposerData{}
 	subagentIDs := map[string]bool{}
-	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;'`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var key string
-		var val []byte
-		if rows.Scan(&key, &val) != nil {
-			continue
+	if err := db.ScanPrefix("cursorDiskKV", "key", "composerData:", func(row sqliteread.Row) error {
+		key, ok := row.Text("key")
+		if !ok {
+			return nil
 		}
 		id := strings.TrimPrefix(key, "composerData:")
-		if id == "" || len(val) == 0 {
-			continue
+		raw, ok := row.Text("value")
+		if id == "" || !ok || raw == "" {
+			return nil
 		}
 		var cd cursorComposerData
-		if json.Unmarshal(val, &cd) != nil {
-			continue
+		if json.Unmarshal([]byte(raw), &cd) != nil {
+			return nil
 		}
 		if cd.ComposerID == "" {
 			cd.ComposerID = id
@@ -260,8 +253,10 @@ func discoverCursorStore(storePath string, fileMod, since time.Time, seenIDs map
 				subagentIDs[child] = true
 			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	rows.Close()
 
 	var out []Discovered
 	for id, cd := range composers {
@@ -343,30 +338,44 @@ func discoverCursorStore(storePath string, fileMod, since time.Time, seenIDs map
 	return out, nil
 }
 
-func loadCursorBubbles(db *sql.DB, composerID string, cd *cursorComposerData) []cursorBubble {
-	prefix := "bubbleId:" + composerID + ":"
-	upper := "bubbleId:" + composerID + ";"
-	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ?`, prefix, upper)
-	if err != nil {
-		return nil
+func rowInt64(row sqliteread.Row, col string) int64 {
+	v, ok := row.Value(col)
+	if !ok {
+		return 0
 	}
-	defer rows.Close()
+	switch n := v.(type) {
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	default:
+		return 0
+	}
+}
 
+func loadCursorBubbles(db *sqliteread.DB, composerID string, cd *cursorComposerData) []cursorBubble {
+	prefix := "bubbleId:" + composerID + ":"
 	byID := map[string]cursorBubble{}
 	var unordered []string
-	for rows.Next() {
-		var key string
-		var val []byte
-		if rows.Scan(&key, &val) != nil || len(val) == 0 {
-			continue
+	if err := db.ScanPrefix("cursorDiskKV", "key", prefix, func(row sqliteread.Row) error {
+		key, ok := row.Text("key")
+		if !ok {
+			return nil
+		}
+		raw, ok := row.Text("value")
+		if !ok || raw == "" {
+			return nil
 		}
 		var b cursorBubble
-		if json.Unmarshal(val, &b) != nil || (b.Type != 1 && b.Type != 2) {
-			continue
+		if json.Unmarshal([]byte(raw), &b) != nil || (b.Type != 1 && b.Type != 2) {
+			return nil
 		}
 		bid := strings.TrimPrefix(key, prefix)
 		byID[bid] = b
 		unordered = append(unordered, bid)
+		return nil
+	}); err != nil {
+		return nil
 	}
 
 	var out []cursorBubble
@@ -386,65 +395,27 @@ func loadCursorBubbles(db *sql.DB, composerID string, cd *cursorComposerData) []
 }
 
 func discoverCursorCLI(projectsDir string, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {
-	entries, err := os.ReadDir(projectsDir)
+	found, err := cursortranscript.DiscoverCLITranscripts([]string{projectsDir}, since)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	var out []Discovered
-	for _, proj := range entries {
-		if !proj.IsDir() {
+	for _, s := range found {
+		if seenIDs[s.SessionID] {
 			continue
 		}
-		txRoot := filepath.Join(projectsDir, proj.Name(), "agent-transcripts")
-		txDirs, err := os.ReadDir(txRoot)
-		if err != nil {
-			continue
-		}
-		wd := decodeCursorProjectSlug(proj.Name())
-		for _, td := range txDirs {
-			if !td.IsDir() {
-				continue
-			}
-			sid := td.Name()
-			if seenIDs[sid] {
-				continue
-			}
-			jsonlPath := filepath.Join(txRoot, sid, sid+".jsonl")
-			info, err := os.Stat(jsonlPath)
-			if err != nil || info.IsDir() {
-				continue
-			}
-			mod := info.ModTime().UTC()
-			if !since.IsZero() && mod.Before(since) {
-				continue
-			}
-			seenIDs[sid] = true
-			out = append(out, Discovered{
-				Agent:      model.AgentCursor,
-				SessionID:  sid,
-				Path:       jsonlPath,
-				WorkingDir: wd,
-				ModifiedAt: mod,
-				Kind:       kindCursorCLI,
-				Files:      []File{{Path: jsonlPath, Name: filepath.Base(jsonlPath)}},
-			})
-		}
+		seenIDs[s.SessionID] = true
+		out = append(out, Discovered{
+			Agent:      model.AgentCursor,
+			SessionID:  s.SessionID,
+			Path:       s.Path,
+			WorkingDir: s.WorkingDir,
+			ModifiedAt: s.ModifiedAt,
+			Kind:       kindCursorCLI,
+			Files:      []File{{Path: s.Path, Name: filepath.Base(s.Path)}},
+		})
 	}
 	return out, nil
-}
-
-func decodeCursorProjectSlug(slug string) string {
-	if slug == "" {
-		return ""
-	}
-	candidate := "/" + strings.ReplaceAll(slug, "-", "/")
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
-	}
-	return "/" + slug
 }
 
 func parseCursor(d Discovered, opts model.FinalizeOptions) (*model.SessionBundle, error) {
@@ -551,11 +522,10 @@ func parseCursorCLI(d Discovered, opts model.FinalizeOptions) (*model.SessionBun
 	if len(d.Files) == 0 || d.Files[0].Path == "" {
 		return nil, errors.New("cursor CLI session has no transcript file")
 	}
-	f, err := os.Open(d.Files[0].Path)
+	records, err := cursortranscript.DecodeCLITranscriptFile(d.Files[0].Path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
 
 	var ts int64
 	if !d.ModifiedAt.IsZero() {
@@ -571,32 +541,9 @@ func parseCursorCLI(d Discovered, opts model.FinalizeOptions) (*model.SessionBun
 	}
 
 	var msgs []model.Message
-	err = readJSONL(f, func(raw []byte, eof bool) error {
-		var rec struct {
-			Role    string `json:"role"`
-			Message *struct {
-				Content []struct {
-					Type  string          `json:"type"`
-					Text  string          `json:"text"`
-					Name  string          `json:"name"`
-					Input json.RawMessage `json:"input"`
-				} `json:"content"`
-			} `json:"message"`
-		}
-		if err := json.Unmarshal(raw, &rec); err != nil {
-			return err
-		}
-		if rec.Message == nil {
-			return nil
-		}
-		var texts []string
-		for _, b := range rec.Message.Content {
-			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
-				texts = append(texts, b.Text)
-			}
-		}
+	for _, rec := range records {
 		if rec.Role == "user" || rec.Role == "assistant" {
-			if text := strings.Join(texts, "\n"); text != "" {
+			if text := rec.Text(); text != "" {
 				msgs = append(msgs, model.Message{
 					Role:      rec.Role,
 					Content:   text,
@@ -605,10 +552,7 @@ func parseCursorCLI(d Discovered, opts model.FinalizeOptions) (*model.SessionBun
 			}
 		}
 		if rec.Role == "assistant" {
-			for _, b := range rec.Message.Content {
-				if b.Type != "tool_use" || b.Name == "" {
-					continue
-				}
+			for _, b := range rec.ToolUses() {
 				verb := classifyToolVerb(b.Name)
 				if isFileVerb(verb) {
 					if fp := extractFilePath(b.Input); fp != "" {
@@ -625,10 +569,6 @@ func parseCursorCLI(d Discovered, opts model.FinalizeOptions) (*model.SessionBun
 				})
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	return model.FinalizeBundle(sess, msgs, opts), nil
 }

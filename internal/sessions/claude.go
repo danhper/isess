@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/baum-ai/agentsessions/collector/claudecode"
+	cmodel "github.com/baum-ai/agentsessions/collector/model"
 	"github.com/danhper/isess/internal/model"
 )
 
@@ -79,21 +80,12 @@ func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns boo
 }
 
 func claudeSessionFiles(mainPath string) []File {
-	files := []File{{Path: mainPath, Name: filepath.Base(mainPath)}}
-	stem := strings.TrimSuffix(filepath.Base(mainPath), filepath.Ext(mainPath))
-	subDir := filepath.Join(filepath.Dir(mainPath), stem, "subagents")
-	entries, err := os.ReadDir(subDir)
-	if err != nil {
-		return files
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, "agent-") || strings.HasPrefix(name, "agent-.") || !strings.HasSuffix(name, ".jsonl") {
-			continue
+	var files []File
+	for _, sf := range claudecode.SessionFiles(mainPath) {
+		if sf.Kind == cmodel.KindTranscript || sf.Kind == cmodel.KindSubTranscript {
+			files = append(files, File{Path: sf.Path, Name: sf.Name})
 		}
-		files = append(files, File{Path: filepath.Join(subDir, name), Name: name})
 	}
-	sort.Slice(files[1:], func(i, j int) bool { return files[i+1].Name < files[j+1].Name })
 	return files
 }
 

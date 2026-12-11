@@ -6,21 +6,18 @@ package sessions
 import (
 	"bufio"
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/danhper/isess/internal/model"
-	_ "modernc.org/sqlite"
+	"github.com/baum-ai/agentsessions/collector/model"
+	imodel "github.com/danhper/isess/internal/model"
 )
 
 // File represents one local file or in-memory blob belonging to a discovered session.
@@ -63,22 +60,22 @@ func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string) {
 	var out []Discovered
 	var warnings []string
 
-	if opts.wants(model.AgentClaudeCode) {
+	if opts.wants(imodel.AgentClaudeCode) {
 		cs, warns := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since, opts.IncludeAgentRuns)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
-	if opts.wants(model.AgentCodex) {
+	if opts.wants(imodel.AgentCodex) {
 		cs, warns := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since, opts.IncludeAgentRuns)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
-	if opts.wants(model.AgentCursor) {
+	if opts.wants(imodel.AgentCursor) {
 		cs, warns := discoverCursor(opts.CursorStorePaths, cleanDirs(opts.CursorProjectsDirs), opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
-	if opts.wants(model.AgentAntigravity) {
+	if opts.wants(imodel.AgentAntigravity) {
 		cs, warns := discoverAntigravity(opts.AntigravityRoots, opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
@@ -97,15 +94,15 @@ func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string) {
 }
 
 // Parse decodes one discovered session directly into a finalized model.SessionBundle.
-func Parse(d Discovered, opts model.FinalizeOptions) (*model.SessionBundle, error) {
+func Parse(d Discovered, opts imodel.FinalizeOptions) (*imodel.SessionBundle, error) {
 	switch d.Agent {
-	case model.AgentClaudeCode:
+	case imodel.AgentClaudeCode:
 		return parseClaude(d, opts)
-	case model.AgentCodex:
+	case imodel.AgentCodex:
 		return parseCodex(d, opts)
-	case model.AgentCursor:
+	case imodel.AgentCursor:
 		return parseCursor(d, opts)
-	case model.AgentAntigravity:
+	case imodel.AgentAntigravity:
 		return parseAntigravity(d, opts)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", d.Agent)
@@ -136,94 +133,6 @@ func readJSONL(r io.Reader, fn func(line []byte, eof bool) error) error {
 			return nil
 		}
 	}
-}
-
-// openSQLiteRO opens an existing SQLite database read-only (applying its WAL).
-// If opening in place fails (for example, inside a read-only directory), it
-// copies the database and any WAL/SHM sidecars to a temporary directory.
-func openSQLiteRO(path string) (*sql.DB, func(), error) {
-	if err := checkSQLiteMagic(path); err != nil {
-		return nil, nil, err
-	}
-	if db, err := openSQLiteURI(path); err == nil {
-		return db, func() { _ = db.Close() }, nil
-	}
-
-	tmpDir, err := os.MkdirTemp("", "isess-sqlite-*")
-	if err != nil {
-		return nil, nil, err
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-	dst := filepath.Join(tmpDir, filepath.Base(path))
-	if err := copyFile(path, dst); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	for _, suf := range []string{"-wal", "-shm"} {
-		if _, err := os.Stat(path + suf); err == nil {
-			_ = copyFile(path+suf, dst+suf)
-		}
-	}
-	db, err := openSQLiteURI(dst)
-	if err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	return db, func() {
-		_ = db.Close()
-		cleanup()
-	}, nil
-}
-
-func openSQLiteURI(path string) (*sql.DB, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return nil, err
-	}
-	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro&_busy_timeout=5000"}
-	db, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return db, nil
-}
-
-func checkSQLiteMagic(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	var hdr [16]byte
-	if _, err := io.ReadFull(f, hdr[:]); err != nil {
-		return fmt.Errorf("not a SQLite database: %s", path)
-	}
-	if string(hdr[:]) != "SQLite format 3\x00" {
-		return fmt.Errorf("not a SQLite database: %s", path)
-	}
-	return nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	return err
 }
 
 func classifyToolVerb(name string) string {
@@ -294,7 +203,7 @@ func parseTime(raw string) (time.Time, bool) {
 }
 
 func isAgentRun(p string) bool {
-	return strings.Contains(p, "baum-agent-run-")
+	return model.IsAgentRun(p)
 }
 
 func cleanDirs(dirs []string) []string {

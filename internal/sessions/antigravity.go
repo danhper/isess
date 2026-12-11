@@ -2,11 +2,9 @@ package sessions
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baum-ai/agentsessions/antigravitytranscript"
 	"github.com/danhper/isess/internal/model"
 )
 
 // OrcaContainerName is the directory under which Orca keeps one Antigravity
 // app-data root per launched session (e.g. ~/.config/orca/agy-sessions/<hash>).
-const OrcaContainerName = "agy-sessions"
+const OrcaContainerName = antigravitytranscript.OrcaContainerName
 
 // AgySummary holds session metadata read from Antigravity's conversation_summaries.db.
 type AgySummary struct {
@@ -34,29 +33,7 @@ func OrcaContainerDirs(home, goos string, getenv func(string) string) []string {
 	if home == "" {
 		return nil
 	}
-	if goos == "darwin" {
-		return []string{filepath.Join(home, "Library", "Application Support", "orca", OrcaContainerName)}
-	}
-	var out []string
-	seen := map[string]bool{}
-	add := func(p string) {
-		p = filepath.Clean(p)
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
-		}
-	}
-	if getenv != nil {
-		if xdg := strings.TrimSpace(getenv("XDG_DATA_HOME")); xdg != "" {
-			add(filepath.Join(xdg, "orca", OrcaContainerName))
-		}
-		if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
-			add(filepath.Join(xdg, "orca", OrcaContainerName))
-		}
-	}
-	add(filepath.Join(home, ".local", "share", "orca", OrcaContainerName))
-	add(filepath.Join(home, ".config", "orca", OrcaContainerName))
-	return out
+	return antigravitytranscript.OrcaContainerDirs(home, goos, getenv)
 }
 
 // DefaultAntigravityRoots returns existing Antigravity roots on disk.
@@ -88,13 +65,7 @@ func DefaultAntigravityRoots() []string {
 
 // IsAntigravityDataRoot reports whether dir has brain/ or conversation_summaries.db.
 func IsAntigravityDataRoot(dir string) bool {
-	if info, err := os.Stat(filepath.Join(dir, "brain")); err == nil && info.IsDir() {
-		return true
-	}
-	if info, err := os.Stat(filepath.Join(dir, "conversation_summaries.db")); err == nil && !info.IsDir() {
-		return true
-	}
-	return false
+	return antigravitytranscript.IsAppDir(dir)
 }
 
 // IsAntigravityContainer reports whether dir holds per-session Antigravity roots.
@@ -151,45 +122,26 @@ func ExpandAntigravityRoots(roots []string) []string {
 }
 
 func readAgySummaries(dbPath string) (map[string]AgySummary, error) {
-	db, cleanup, err := openSQLiteRO(dbPath)
+	store, err := antigravitytranscript.Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	defer cleanup()
-
-	rows, err := db.Query(`SELECT conversation_id, title, last_modified_time, workspace_uris FROM conversation_summaries`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	defer store.Close()
 
 	out := map[string]AgySummary{}
-	for rows.Next() {
-		var id, title, rawTime, rawURIs sql.NullString
-		if rows.Scan(&id, &title, &rawTime, &rawURIs) != nil || id.String == "" {
+	for _, sum := range store.Summaries() {
+		if sum.ID == "" {
 			continue
 		}
 		s := AgySummary{
-			ConversationID: id.String,
-			Title:          strings.TrimSpace(title.String),
+			ConversationID:   sum.ID,
+			Title:            strings.TrimSpace(sum.Title),
+			LastModifiedTime: sum.LastModifiedAt,
 		}
-		if rawTime.String != "" {
-			if t, ok := parseTime(rawTime.String); ok && t.Year() > 1970 {
-				s.LastModifiedTime = t
-			}
+		if len(sum.WorkspacePaths) > 0 {
+			s.WorkingDir = sum.WorkspacePaths[0]
 		}
-		if rawURIs.String != "" {
-			var uris []string
-			if json.Unmarshal([]byte(rawURIs.String), &uris) == nil {
-				for _, u := range uris {
-					if p := uriToPath(u); p != "" {
-						s.WorkingDir = p
-						break
-					}
-				}
-			}
-		}
-		out[id.String] = s
+		out[sum.ID] = s
 	}
 	return out, nil
 }
@@ -564,21 +516,4 @@ func cleanAgyToolOutput(raw string) string {
 		break
 	}
 	return s
-}
-
-func uriToPath(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	if strings.HasPrefix(raw, "file://") {
-		if u, err := url.Parse(raw); err == nil && u.Path != "" {
-			return filepath.Clean(u.Path)
-		}
-		return filepath.Clean(strings.TrimPrefix(raw, "file://"))
-	}
-	if filepath.IsAbs(raw) {
-		return filepath.Clean(raw)
-	}
-	return ""
 }
