@@ -16,35 +16,35 @@ description: >-
 
 1. **Find candidate sessions first** (never guess session IDs):
    ```sh
-   # Recent sessions for the current git repo
+   # Full-text search, with 2 messages of context around each match
+   isess search "<keywords>" -C 2 -n 10
+
+   # Scope to the current git repo, or list its recent sessions
+   isess search "<keywords>" --here -C 2 -n 10
    isess list --here -n 20
-
-   # Full-text search in the current repo (omit --here to search all repos)
-   isess search "<keywords>" --here -n 15
    ```
-   - If the repo was recently renamed or has older sessions under a different folder name, also try `--repo <substr>` or `--workspace <substr>`.
-   - Skip the currently running session if it appears at the top of results.
+   - Search with 2-4 distinctive words: a file name, an error string, a command (`"rm -rf"`), a tool, a hostname. Generic words such as `failed`, `fix` or `error` match everything.
+   - Every term must appear in the session. Sessions with all terms in one message rank first; hits marked `terms spread across messages` have them in different messages. If nothing has every term, isess says so and falls back to any term, prefix-matched.
+   - Use `"quoted phrases"` for exact phrases and `word*` for prefixes (`migrat*` finds migrate, migration, migrated).
+   - If the repo was renamed or older sessions live under a different folder, try `--repo <substr>` or `--workspace <substr>` instead of `--here`. Add `--machine`, `--agent` or `--since` when the user mentions them.
+   - Skip the currently running session if it appears in the results.
 
-2. **Read transcripts without blowing up output limits**:
-   - Check the `MSGS` column from `isess list` (or `message_count` in `--json`) before dumping a session.
-   - For short sessions, read directly:
+2. **Read the answer, not the whole transcript**:
+   - Each hit shows the matching message number (`#27`). With `-C N` you usually already have the answer; otherwise jump there:
      ```sh
-     isess show <id-prefix> --markdown
+     isess show <id-prefix> --from 24 --to 32      # tool calls included for short ranges
      ```
-   - For long sessions, slice by position, sequence number, or role:
+   - `isess show <id-prefix> --summary` prints only the first request and the agent's final message, which often holds the conclusions, numbers, PR links and commits.
+   - To find every matching message inside one session, in order:
      ```sh
-     isess show <id-prefix> --markdown --tail 20
-     isess show <id-prefix> --markdown --head 15
-     isess show <id-prefix> --markdown --from 40 --to 70
-     isess show <id-prefix> --markdown --role user,assistant
+     isess search "<query>" --session <id-prefix> --sort seq -C 1
      ```
-   - `isess search "<query>" --json` returns `match_seq` for each hit so you can jump directly around a match with `--from <seq-5> --to <seq+10>`.
-   - To list every matching turn inside a single long session instead of just the top hit, run `isess search "<query>" --session <id-prefix>`.
+   - Check the `MSGS` column before dumping a whole session. For long ones, slice: `--tail 20`, `--head 15`, `--from 40 --to 70`, `--role user,assistant`.
 
 3. **Include extra detail only when needed**:
-   - Pass `--tools` to include compact tool-call summaries (off by default).
+   - Pass `--tools` to include tool-call summaries in wide ranges (narrow `--from/--to` ranges and `search -C` include them already).
    - Pass `--thinking` to include model thinking blocks (off by default).
-   - Pass `--json` to `list`, `search`, `show`, or `status` for structured output.
+   - Pass `--json` to `list`, `search`, `show`, or `status` for structured output. `search --json` includes `match_seq`, `match_mode`, and the `context` messages when `-C` is set.
 
 ## Useful Filters
 
@@ -61,7 +61,8 @@ description: >-
 | `--since` / `--until` | `list`, `search` | Time window (`24h`, `7d`, `2026-12-01`, or RFC3339) |
 | `--role <roles>` | `search`, `show` | Filter by role(s) (`user`, `assistant`, `tool`, `system`, comma-separated) |
 | `--session <id>` | `search` | Search within one session (ID or prefix) and list all matching messages |
-| `--sort <order>` | `search` | Sort results by `relevance` (default, BM25) or `recent` |
+| `-C, --context <n>` | `search` | Print N messages before and after each match |
+| `--sort <order>` | `search` | Sort results by `relevance` (default, BM25), `recent`, or `seq` (chronological, with `--session`) |
 | `--include-empty` | `list` | Include 0-message sessions (hidden by default) |
 | `--refresh` | `search`, `sql` | Run a fast incremental local index before querying |
 

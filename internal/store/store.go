@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -137,7 +139,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	workspace,
 	content,
 	tool_summary,
-	tokenize = 'unicode61 remove_diacritics 2'
+	tokenize = '` + ftsTokenizer + `'
 );
 
 CREATE TABLE IF NOT EXISTS ingest_cursors (
@@ -161,10 +163,94 @@ CREATE TABLE IF NOT EXISTS applied_sync_objects (
 );
 `
 
+// ftsTokenizer is the messages_fts tokenizer. porter stems English words, so
+// a search for "wipe" also finds "wiped" and "wiping".
+const ftsTokenizer = "porter unicode61 remove_diacritics 2"
+
 func (s *Store) initSchema() error {
 	if _, err := s.db.Exec(schemaDDL); err != nil {
 		return fmt.Errorf("initializing schema: %w", err)
 	}
+	if err := s.migrateFTSTokenizer(); err != nil {
+		return fmt.Errorf("migrating search index tokenizer: %w", err)
+	}
+	return nil
+}
+
+// migrateFTSTokenizer rebuilds messages_fts with ftsTokenizer when the
+// existing table was created with an older tokenizer, and sets each row's
+// rowid to its messages.id (see UpsertSession). The FTS table stores its own
+// copy of the indexed text, so the rebuild copies rows across without
+// re-reading the session sources. It runs once, in a single IMMEDIATE
+// transaction, so a concurrent process either waits for it or sees the
+// migrated table. On a large index this takes about a minute.
+func (s *Store) migrateFTSTokenizer() error {
+	ctx := context.Background()
+	needs := func(q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) (bool, error) {
+		var ddl string
+		err := q.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'`).Scan(&ddl)
+		if err != nil {
+			return false, err
+		}
+		return !strings.Contains(ddl, ftsTokenizer), nil
+	}
+	if ok, err := needs(s.db); err != nil || !ok {
+		return err
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "locked") || strings.Contains(strings.ToLower(err.Error()), "busy") {
+			return fmt.Errorf("the search index needs a one-time rebuild (about a minute) but the database is busy, probably with another isess process rebuilding or indexing it; try again shortly: %w", err)
+		}
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+	// Another process may have migrated while we waited for the lock.
+	if ok, err := needs(conn); err != nil || !ok {
+		if err == nil {
+			_, err = conn.ExecContext(ctx, "COMMIT")
+			committed = err == nil
+		}
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "isess: rebuilding the search index with word stemming (one-time, may take a minute)...")
+	stmts := []string{
+		`DROP TABLE IF EXISTS messages_fts_new`,
+		`CREATE VIRTUAL TABLE messages_fts_new USING fts5(
+	session_id UNINDEXED, seq UNINDEXED, role UNINDEXED,
+	title, workspace, content, tool_summary,
+	tokenize = '` + ftsTokenizer + `'
+)`,
+		`INSERT INTO messages_fts_new (rowid, session_id, seq, role, title, workspace, content, tool_summary)
+SELECT COALESCE(m.id, -s.rowid), f.session_id, f.seq, f.role, f.title, f.workspace, f.content, f.tool_summary
+FROM messages_fts f
+LEFT JOIN messages m ON m.session_id = f.session_id AND m.seq = f.seq
+LEFT JOIN sessions s ON s.id = f.session_id
+WHERE m.id IS NOT NULL OR s.rowid IS NOT NULL`,
+		`DROP TABLE messages_fts`,
+		`ALTER TABLE messages_fts_new RENAME TO messages_fts`,
+	}
+	for _, st := range stmts {
+		if _, err := conn.ExecContext(ctx, st); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 
@@ -280,10 +366,14 @@ INSERT INTO messages (
 	}
 	defer msgStmt.Close()
 
+	// An FTS row's rowid is its messages.id, so the rows of one session form
+	// a contiguous rowid range that searches can seek into (see
+	// sessionRanges). The title-only row of an empty session, which has no
+	// messages row, uses the negated sessions rowid instead.
 	ftsStmt, err := tx.PrepareContext(ctx, `
 INSERT INTO messages_fts (
-	session_id, seq, role, title, workspace, content, tool_summary
-) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	rowid, session_id, seq, role, title, workspace, content, tool_summary
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return false, err
 	}
@@ -292,12 +382,17 @@ INSERT INTO messages_fts (
 	wsLabel := strings.TrimSpace(sess.RepoName + " " + sess.WorkspacePath)
 
 	for _, m := range b.Messages {
-		if _, err := msgStmt.ExecContext(ctx,
+		res, err := msgStmt.ExecContext(ctx,
 			sess.ID, m.Seq, m.Role, m.Content, m.Thinking,
 			m.ToolName, m.ToolVerb, m.ToolSummary, m.ToolInput, m.ToolOutput, m.Model,
 			m.Timestamp, m.InputTokens, m.OutputTokens,
-		); err != nil {
+		)
+		if err != nil {
 			return false, fmt.Errorf("inserting message %s#%d: %w", sess.ID, m.Seq, err)
+		}
+		msgID, err := res.LastInsertId()
+		if err != nil {
+			return false, err
 		}
 
 		ftsContent := m.Content
@@ -326,7 +421,7 @@ INSERT INTO messages_fts (
 			wsForFTS = wsLabel
 		}
 		if _, err := ftsStmt.ExecContext(ctx,
-			sess.ID, m.Seq, m.Role, titleForFTS, wsForFTS, ftsContent, ftsTool,
+			msgID, sess.ID, m.Seq, m.Role, titleForFTS, wsForFTS, ftsContent, ftsTool,
 		); err != nil {
 			return false, fmt.Errorf("indexing FTS %s#%d: %w", sess.ID, m.Seq, err)
 		}
@@ -334,8 +429,12 @@ INSERT INTO messages_fts (
 
 	// Ensure sessions with a title/workspace but zero messages are still searchable.
 	if len(b.Messages) == 0 && (sess.Title != "" || wsLabel != "") {
+		var sessRowID int64
+		if err := tx.QueryRowContext(ctx, `SELECT rowid FROM sessions WHERE id = ?`, sess.ID).Scan(&sessRowID); err != nil {
+			return false, err
+		}
 		if _, err := ftsStmt.ExecContext(ctx,
-			sess.ID, 0, "system", sess.Title, wsLabel, "", "",
+			-sessRowID, sess.ID, 0, "system", sess.Title, wsLabel, "", "",
 		); err != nil {
 			return false, err
 		}
@@ -401,6 +500,9 @@ const (
 	// SortRecent orders search results by recency (updated_at DESC across
 	// sessions, or seq DESC within a single --session).
 	SortRecent = "recent"
+	// SortSeq orders the messages of a single --session search by seq
+	// (chronologically).
+	SortSeq = "seq"
 )
 
 // SearchQuery filters and configures an FTS5 search.
@@ -432,12 +534,33 @@ type SearchHit struct {
 	MatchSeq  int           `json:"match_seq"`
 	HitCount  int           `json:"hit_count"`
 	Rank      float64       `json:"rank"`
+	// MatchMode says how the hit matched the query: MatchMessage (every term
+	// in one message), MatchSession (every term somewhere in the session, but
+	// not in one message) or MatchAnyTerm (fallback: at least one term,
+	// prefix-matched, because nothing matched every term).
+	MatchMode string `json:"match_mode"`
+	// Context holds the messages around MatchSeq when requested by the caller
+	// (see Store.GetMessageRange); Search itself never fills it.
+	Context []model.Message `json:"context,omitempty"`
 }
+
+// Match modes reported in SearchHit.MatchMode.
+const (
+	MatchMessage = "message"
+	MatchSession = "session"
+	MatchAnyTerm = "any_term"
+)
 
 // Search executes an FTS5 search. By default hits are grouped by session and
 // ranked by BM25; when Session is set, every matching message in that session
 // is returned. If the query contains punctuation that causes an FTS5 syntax
 // error, Search automatically retries with safely quoted terms.
+//
+// For plain queries (bare words and "quoted phrases", no FTS5 operators),
+// sessions where every term appears in one message rank first. If those
+// don't fill the limit, sessions that contain every term spread across
+// several messages follow. If nothing contains every term, Search falls back
+// to sessions matching any term by prefix, and marks those hits MatchAnyTerm.
 func (s *Store) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) {
 	raw := strings.TrimSpace(q.Query)
 	if raw == "" {
@@ -459,131 +582,380 @@ func (s *Store) Search(ctx context.Context, q SearchQuery) ([]SearchHit, error) 
 		}
 		sessionID = sess.ID
 	}
+	if sortOrder == SortSeq && sessionID == "" {
+		return nil, errors.New("sort seq requires --session")
+	}
+	if q.Limit <= 0 {
+		q.Limit = 30
+	}
 
-	hits, err := s.runSearch(ctx, q, raw, sortOrder, roles, sessionID)
+	hits, err := s.searchMessages(ctx, q, raw, sortOrder, roles, sessionID)
 	if err != nil && isFTSSyntaxErr(err) {
 		safe := quoteFTSTerms(raw)
-		if safe != "" && safe != raw {
-			return s.runSearch(ctx, q, safe, sortOrder, roles, sessionID)
+		if safe == "" || safe == raw {
+			return nil, err
+		}
+		hits, err = s.searchMessages(ctx, q, safe, sortOrder, roles, sessionID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	markMode(hits, MatchMessage)
+
+	terms, plain := plainFTSTerms(raw)
+	if !plain {
+		return hits, nil
+	}
+
+	// Every term in the session, spread across messages.
+	if sessionID == "" && len(terms) > 1 && len(hits) < q.Limit {
+		exclude := make([]string, len(hits))
+		for i, h := range hits {
+			exclude[i] = h.Session.ID
+		}
+		more, err := s.searchAcrossMessages(ctx, q, terms, sortOrder, roles, exclude, q.Limit-len(hits))
+		if err != nil {
+			return nil, err
+		}
+		markMode(more, MatchSession)
+		hits = append(hits, more...)
+		if sortOrder == SortRecent {
+			sort.SliceStable(hits, func(i, j int) bool { return hits[i].Session.UpdatedAt > hits[j].Session.UpdatedAt })
 		}
 	}
-	return hits, err
+
+	// Nothing contains every term: fall back to any term, prefix-matched.
+	if len(hits) == 0 {
+		fallback, err := s.searchMessages(ctx, q, strings.Join(prefixFTSTerms(terms), " OR "), sortOrder, roles, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		markMode(fallback, MatchAnyTerm)
+		hits = fallback
+	}
+	return hits, nil
 }
 
-func (s *Store) runSearch(ctx context.Context, q SearchQuery, ftsExpr, sortOrder string, roles []string, sessionID string) ([]SearchHit, error) {
-	where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.File, q.Branch, q.Since, q.Until)
-	ftsWhere := []string{"messages_fts MATCH ?"}
-	ftsArgs := []any{ftsExpr}
-	if sessionID != "" {
-		ftsWhere = append(ftsWhere, "messages_fts.session_id = ?")
-		ftsArgs = append(ftsArgs, sessionID)
+func markMode(hits []SearchHit, mode string) {
+	for i := range hits {
+		hits[i].MatchMode = mode
 	}
-	if len(roles) == 1 {
-		ftsWhere = append(ftsWhere, "messages_fts.role = ?")
-		ftsArgs = append(ftsArgs, roles[0])
-	} else if len(roles) > 1 {
-		placeholders := make([]string, len(roles))
-		for i, r := range roles {
-			placeholders[i] = "?"
-			ftsArgs = append(ftsArgs, r)
-		}
-		ftsWhere = append(ftsWhere, "messages_fts.role IN ("+strings.Join(placeholders, ", ")+")")
-	}
-	allWhere := append(ftsWhere, where...)
-	allArgs := append(ftsArgs, args...)
+}
 
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 30
-	}
-	allArgs = append(allArgs, limit, q.Offset)
+// ftsScore is the BM25 expression used to rank messages_fts rows: content
+// weighs most, then workspace, tool text and title. Lower is better.
+const ftsScore = `bm25(messages_fts, 0.0, 0.0, 0.0, 3.0, 1.5, 1.0, 0.7)`
 
-	var sqlStr string
+// ftsSnippet picks the best snippet of a matched row: content first, then
+// tool text, then title.
+const ftsSnippet = `CASE
+	WHEN snippet(messages_fts, 5, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 5, '«', '»', '…', 20)
+	WHEN snippet(messages_fts, 6, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 6, '«', '»', '…', 20)
+	ELSE snippet(messages_fts, 3, '«', '»', '…', 20)
+END`
+
+// roleFilter returns an SQL condition on messages_fts.role and its args.
+func roleFilter(roles []string) (string, []any) {
+	if len(roles) == 0 {
+		return "", nil
+	}
+	args := make([]any, len(roles))
+	for i, r := range roles {
+		args[i] = r
+	}
+	return " AND messages_fts.role IN (" + placeholders(len(roles)) + ")", args
+}
+
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
+}
+
+// searchMessages runs one FTS5 expression. Across sessions it returns the
+// best-scoring message of each session; within sessionID it returns every
+// matching message. Snippets are computed only for the returned rows, since
+// snippet() over every match of a common word is what makes a search slow.
+func (s *Store) searchMessages(ctx context.Context, q SearchQuery, ftsExpr, sortOrder string, roles []string, sessionID string) ([]SearchHit, error) {
+	roleSQL, roleArgs := roleFilter(roles)
+	type row struct {
+		hit SearchHit
+		rid int64
+	}
+	var rows []row
+
 	if sessionID != "" {
-		orderBy := "m.score ASC, m.seq ASC"
-		if sortOrder == SortRecent {
-			orderBy = "m.seq DESC"
+		sess, err := s.ResolveSession(ctx, sessionID)
+		if err != nil {
+			return nil, err
 		}
-		sqlStr = `
-WITH matched AS (
-	SELECT
-		messages_fts.session_id,
-		messages_fts.seq,
-		messages_fts.role,
-		CASE
-			WHEN snippet(messages_fts, 5, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 5, '«', '»', '…', 20)
-			WHEN snippet(messages_fts, 6, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 6, '«', '»', '…', 20)
-			ELSE snippet(messages_fts, 3, '«', '»', '…', 20)
-		END AS snip,
-		bm25(messages_fts, 0.0, 0.0, 0.0, 3.0, 1.5, 1.0, 0.7) AS score
+		lo, hi, err := s.sessionRange(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		orderBy := "score ASC, seq ASC"
+		switch sortOrder {
+		case SortRecent:
+			orderBy = "seq DESC"
+		case SortSeq:
+			orderBy = "seq ASC"
+		}
+		args := append([]any{ftsExpr, lo, hi, sessionID}, roleArgs...)
+		args = append(args, q.Limit, q.Offset)
+		rs, err := s.db.QueryContext(ctx, `
+WITH matched AS MATERIALIZED (
+	SELECT messages_fts.rowid AS rid, messages_fts.seq AS seq, `+ftsScore+` AS score
 	FROM messages_fts
-	JOIN sessions s ON s.id = messages_fts.session_id
-	WHERE ` + strings.Join(allWhere, " AND ") + `
+	WHERE messages_fts MATCH ? AND messages_fts.rowid BETWEEN ? AND ?
+		AND messages_fts.session_id = ?`+roleSQL+`
 )
-SELECT ` + sessionColumns + `,
-	m.snip, m.role, m.seq, COUNT(*) OVER () AS hit_count, m.score
-FROM matched m
-JOIN sessions s ON s.id = m.session_id
-ORDER BY ` + orderBy + `
-LIMIT ? OFFSET ?`
+SELECT rid, seq, COUNT(*) OVER () AS hit_count, score FROM matched
+ORDER BY `+orderBy+`
+LIMIT ? OFFSET ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rs.Next() {
+			r := row{hit: SearchHit{Session: sess}}
+			if err := rs.Scan(&r.rid, &r.hit.MatchSeq, &r.hit.HitCount, &r.hit.Rank); err != nil {
+				rs.Close()
+				return nil, err
+			}
+			rows = append(rows, r)
+		}
+		rs.Close()
+		if err := rs.Err(); err != nil {
+			return nil, err
+		}
 	} else {
+		where, args := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.File, q.Branch, q.Since, q.Until)
+		sessWhere := ""
+		if len(where) > 0 {
+			sessWhere = " AND " + strings.Join(where, " AND ")
+		}
 		orderBy := "r.score ASC, s.updated_at DESC"
 		if sortOrder == SortRecent {
 			orderBy = "s.updated_at DESC, r.score ASC"
 		}
-		sqlStr = `
-WITH matched AS (
-	SELECT
-		messages_fts.session_id,
-		messages_fts.seq,
-		messages_fts.role,
-		CASE
-			WHEN snippet(messages_fts, 5, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 5, '«', '»', '…', 20)
-			WHEN snippet(messages_fts, 6, '«', '»', '…', 20) != '' THEN snippet(messages_fts, 6, '«', '»', '…', 20)
-			ELSE snippet(messages_fts, 3, '«', '»', '…', 20)
-		END AS snip,
-		bm25(messages_fts, 0.0, 0.0, 0.0, 3.0, 1.5, 1.0, 0.7) AS score
+		allArgs := append([]any{ftsExpr}, roleArgs...)
+		allArgs = append(allArgs, args...)
+		allArgs = append(allArgs, q.Limit, q.Offset)
+		rs, err := s.db.QueryContext(ctx, `
+WITH matched AS MATERIALIZED (
+	SELECT messages_fts.rowid AS rid, messages_fts.session_id AS session_id, `+ftsScore+` AS score
 	FROM messages_fts
-	JOIN sessions s ON s.id = messages_fts.session_id
-	WHERE ` + strings.Join(allWhere, " AND ") + `
+	WHERE messages_fts MATCH ?`+roleSQL+`
 ),
 ranked AS (
-	SELECT
-		session_id,
-		seq,
-		role,
-		snip,
-		score,
-		ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY score ASC, seq ASC) AS rn,
-		COUNT(*) OVER (PARTITION BY session_id) AS hit_count
-	FROM matched
+	SELECT m.rid, m.session_id, m.score,
+		ROW_NUMBER() OVER (PARTITION BY m.session_id ORDER BY m.score ASC, m.rid ASC) AS rn,
+		COUNT(*) OVER (PARTITION BY m.session_id) AS hit_count
+	FROM matched m
+	JOIN sessions s ON s.id = m.session_id
+	WHERE 1 = 1`+sessWhere+`
 )
-SELECT ` + sessionColumns + `,
-	r.snip, r.role, r.seq, r.hit_count, r.score
+SELECT `+sessionColumns+`, r.rid, r.hit_count, r.score
 FROM ranked r
 JOIN sessions s ON s.id = r.session_id
 WHERE r.rn = 1
-ORDER BY ` + orderBy + `
-LIMIT ? OFFSET ?`
-	}
-
-	rows, err := s.db.QueryContext(ctx, sqlStr, allArgs...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []SearchHit
-	for rows.Next() {
-		var h SearchHit
-		sess, err := scanSession(rows, &h.Snippet, &h.MatchRole, &h.MatchSeq, &h.HitCount, &h.Rank)
+ORDER BY `+orderBy+`
+LIMIT ? OFFSET ?`, allArgs...)
 		if err != nil {
 			return nil, err
 		}
-		h.Session = sess
+		for rs.Next() {
+			var r row
+			sess, err := scanSession(rs, &r.rid, &r.hit.HitCount, &r.hit.Rank)
+			if err != nil {
+				rs.Close()
+				return nil, err
+			}
+			r.hit.Session = sess
+			rows = append(rows, r)
+		}
+		rs.Close()
+		if err := rs.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	out := make([]SearchHit, 0, len(rows))
+	for _, r := range rows {
+		h := r.hit
+		if err := s.fillSnippet(ctx, &h, ftsExpr, r.rid); err != nil {
+			return nil, err
+		}
 		out = append(out, h)
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// fillSnippet sets the snippet, role and seq of h from the messages_fts row
+// rid, highlighting ftsExpr.
+func (s *Store) fillSnippet(ctx context.Context, h *SearchHit, ftsExpr string, rid int64) error {
+	err := s.db.QueryRowContext(ctx, `
+SELECT messages_fts.seq, messages_fts.role, `+ftsSnippet+`
+FROM messages_fts
+WHERE messages_fts MATCH ? AND messages_fts.rowid = ?`, ftsExpr, rid).Scan(&h.MatchSeq, &h.MatchRole, &h.Snippet)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// sessionRange returns the messages.id range of a session, which is also
+// the rowid range of its messages_fts rows (see UpsertSession). lo is the
+// sessions rowid negated when the session has no messages: its title-only
+// FTS row uses that rowid.
+func (s *Store) sessionRange(ctx context.Context, sessionID string) (lo, hi int64, err error) {
+	var min, max sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT min(id), max(id) FROM messages WHERE session_id = ?`, sessionID).Scan(&min, &max); err != nil {
+		return 0, 0, err
+	}
+	if min.Valid {
+		return min.Int64, max.Int64, nil
+	}
+	var rowid int64
+	if err := s.db.QueryRowContext(ctx, `SELECT rowid FROM sessions WHERE id = ?`, sessionID).Scan(&rowid); err != nil {
+		return 0, 0, err
+	}
+	return -rowid, -rowid, nil
+}
+
+// searchAcrossMessages finds sessions that contain every term, in any of
+// their messages, leaving out the exclude IDs. It starts from the sessions
+// matching the rarest term and checks the other terms with a rowid-range
+// seek into each candidate session, so common words don't force a scan of
+// all their matches. Sessions rank by their best BM25 score for the rarest
+// term; the snippet comes from the session's best message for any term.
+func (s *Store) searchAcrossMessages(ctx context.Context, q SearchQuery, terms []string, sortOrder string, roles []string, exclude []string, limit int) ([]SearchHit, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	// Order terms rarest first; counting a term's matches only reads its
+	// doclist.
+	type termCount struct {
+		term string
+		n    int64
+	}
+	counts := make([]termCount, len(terms))
+	for i, t := range terms {
+		counts[i].term = t
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM messages_fts WHERE messages_fts MATCH ?`, t).Scan(&counts[i].n); err != nil {
+			return nil, err
+		}
+		if counts[i].n == 0 {
+			return nil, nil
+		}
+	}
+	sort.SliceStable(counts, func(i, j int) bool { return counts[i].n < counts[j].n })
+
+	roleSQL, roleArgs := roleFilter(roles)
+	where, filterArgs := buildSessionFilters("s", q.Agent, q.Account, q.Repo, q.Workspace, q.Machine, q.File, q.Branch, q.Since, q.Until)
+	if len(exclude) > 0 {
+		where = append(where, "s.id NOT IN ("+placeholders(len(exclude))+")")
+		for _, id := range exclude {
+			filterArgs = append(filterArgs, id)
+		}
+	}
+	sessWhere := ""
+	if len(where) > 0 {
+		sessWhere = " AND " + strings.Join(where, " AND ")
+	}
+
+	inRange := func(alias string) string {
+		return ` AND messages_fts.rowid BETWEEN ` + alias + `.lo AND ` + alias + `.hi AND messages_fts.session_id = ` + alias + `.sid` + roleSQL
+	}
+	var args []any
+	args = append(args, counts[0].term)
+	args = append(args, roleArgs...)
+	args = append(args, filterArgs...)
+	var exists []string
+	for _, c := range counts[1:] {
+		exists = append(exists, `EXISTS (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ?`+inRange("cr")+`)`)
+		args = append(args, c.term)
+		args = append(args, roleArgs...)
+	}
+	orderBy := "sv.score ASC, s.updated_at DESC"
+	if sortOrder == SortRecent {
+		orderBy = "s.updated_at DESC, sv.score ASC"
+	}
+	args = append(args, limit)
+
+	// Sessions rank by their best BM25 score for the rarest term, the most
+	// telling one, computed in the same pass that finds the candidates. The
+	// CTEs are MATERIALIZED: when SQLite flattens them, it re-runs the
+	// candidate checks per row and a search takes seconds, not milliseconds.
+	rs, err := s.db.QueryContext(ctx, `
+WITH rare AS MATERIALIZED (
+	SELECT messages_fts.session_id AS sid, `+ftsScore+` AS score
+	FROM messages_fts
+	WHERE messages_fts MATCH ?`+roleSQL+`
+),
+cand AS MATERIALIZED (
+	SELECT sid, min(score) AS score FROM rare GROUP BY sid
+),
+cr AS MATERIALIZED (
+	SELECT s.id AS sid, cand.score AS score,
+		(SELECT min(id) FROM messages WHERE session_id = s.id) AS lo,
+		(SELECT max(id) FROM messages WHERE session_id = s.id) AS hi
+	FROM cand JOIN sessions s ON s.id = cand.sid
+	WHERE 1 = 1`+sessWhere+`
+),
+sv AS MATERIALIZED (
+	SELECT cr.sid, cr.lo, cr.hi, cr.score FROM cr WHERE cr.lo IS NOT NULL AND `+strings.Join(exists, " AND ")+`
+)
+SELECT `+sessionColumns+`, sv.lo, sv.hi, sv.score
+FROM sv JOIN sessions s ON s.id = sv.sid
+ORDER BY `+orderBy+`
+LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	type found struct {
+		hit    SearchHit
+		lo, hi int64
+	}
+	var all []found
+	for rs.Next() {
+		var f found
+		sess, err := scanSession(rs, &f.lo, &f.hi, &f.hit.Rank)
+		if err != nil {
+			rs.Close()
+			return nil, err
+		}
+		f.hit.Session = sess
+		all = append(all, f)
+	}
+	rs.Close()
+	if err := rs.Err(); err != nil {
+		return nil, err
+	}
+
+	anyExpr := strings.Join(terms, " OR ")
+	out := make([]SearchHit, 0, len(all))
+	for _, f := range all {
+		h := f.hit
+		var rid int64
+		args := append([]any{anyExpr, f.lo, f.hi, h.Session.ID}, roleArgs...)
+		err := s.db.QueryRowContext(ctx, `
+WITH matched AS MATERIALIZED (
+	SELECT messages_fts.rowid AS rid, `+ftsScore+` AS score
+	FROM messages_fts
+	WHERE messages_fts MATCH ? AND messages_fts.rowid BETWEEN ? AND ? AND messages_fts.session_id = ?`+roleSQL+`
+)
+SELECT rid, COUNT(*) OVER () AS hit_count FROM matched
+ORDER BY score ASC, rid ASC
+LIMIT 1`, args...).Scan(&rid, &h.HitCount)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil {
+			if err := s.fillSnippet(ctx, &h, anyExpr, rid); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, h)
+	}
+	return out, nil
 }
 
 // ResolveSession looks up a Session by exact ID, native ID, or unique prefix.
@@ -649,12 +1021,21 @@ func (s *Store) GetSessionBundle(ctx context.Context, idOrPrefix string) (*model
 
 // GetMessages returns all messages for sessionID ordered by seq.
 func (s *Store) GetMessages(ctx context.Context, sessionID string) ([]model.Message, error) {
+	return s.GetMessageRange(ctx, sessionID, 0, -1)
+}
+
+// GetMessageRange returns the messages of sessionID with fromSeq <= seq <=
+// toSeq, ordered by seq. A negative toSeq means no upper bound.
+func (s *Store) GetMessageRange(ctx context.Context, sessionID string, fromSeq, toSeq int) ([]model.Message, error) {
+	if toSeq < 0 {
+		toSeq = math.MaxInt32
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT seq, role, content, thinking, tool_name, tool_verb, tool_summary,
        tool_input, tool_output, model, timestamp, input_tokens, output_tokens
 FROM messages
-WHERE session_id = ?
-ORDER BY seq ASC`, sessionID)
+WHERE session_id = ? AND seq BETWEEN ? AND ?
+ORDER BY seq ASC`, sessionID, fromSeq, toSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -929,8 +1310,10 @@ func normalizeSearchSort(raw string) (string, error) {
 		return SortRelevance, nil
 	case SortRecent:
 		return SortRecent, nil
+	case SortSeq:
+		return SortSeq, nil
 	default:
-		return "", fmt.Errorf("unknown sort %q (supported: relevance, recent)", raw)
+		return "", fmt.Errorf("unknown sort %q (supported: relevance, recent, seq)", raw)
 	}
 }
 
@@ -1008,6 +1391,87 @@ func isFTSSyntaxErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "fts5") || strings.Contains(msg, "syntax error") || strings.Contains(msg, "no such column")
+}
+
+// ftsColumns are the indexed messages_fts columns usable as `col:` filters.
+var ftsColumns = map[string]bool{"title": true, "workspace": true, "content": true, "tool_summary": true}
+
+// plainFTSTerms splits a query made only of bare words and "quoted phrases"
+// into FTS5-safe terms: each word becomes a quoted string, a trailing `*`
+// stays a prefix match, and phrases are kept whole. It reports false when the
+// query uses FTS5 syntax (AND, OR, NOT, NEAR, parentheses, column filters,
+// `^`, unbalanced quotes): such queries are passed through untouched, without
+// the session-level or any-term fallbacks.
+func plainFTSTerms(raw string) ([]string, bool) {
+	var terms []string
+	rest := strings.TrimSpace(raw)
+	for rest != "" {
+		if rest[0] == '"' {
+			end := strings.IndexByte(rest[1:], '"')
+			if end < 0 {
+				return nil, false
+			}
+			phrase := rest[:end+2]
+			rest = rest[end+2:]
+			if strings.HasPrefix(rest, "*") {
+				phrase += "*"
+				rest = rest[1:]
+			}
+			if strings.TrimSpace(strings.Trim(phrase, `"*`)) != "" {
+				terms = append(terms, phrase)
+			}
+			if rest != "" && rest[0] != ' ' && rest[0] != '\t' && rest[0] != '\n' {
+				return nil, false
+			}
+			rest = strings.TrimLeft(rest, " \t\n")
+			continue
+		}
+		end := strings.IndexAny(rest, " \t\n")
+		if end < 0 {
+			end = len(rest)
+		}
+		word := rest[:end]
+		rest = strings.TrimLeft(rest[end:], " \t\n")
+		switch word {
+		case "AND", "OR", "NOT":
+			return nil, false
+		}
+		if strings.HasPrefix(word, "NEAR(") || strings.ContainsAny(word, `()"^`) {
+			return nil, false
+		}
+		if i := strings.IndexByte(word, ':'); i > 0 && ftsColumns[word[:i]] {
+			return nil, false
+		}
+		prefix := strings.HasSuffix(word, "*")
+		word = strings.TrimRight(word, "*")
+		if word == "" {
+			continue
+		}
+		term := `"` + word + `"`
+		if prefix {
+			term += "*"
+		}
+		terms = append(terms, term)
+	}
+	return terms, len(terms) > 0
+}
+
+// prefixFTSTerms turns quoted single words of at least 3 characters into
+// prefix matches ("wipe" → "wipe"*), so the any-term fallback also finds
+// inflections such as "wiped". Phrases and short words are kept as they are.
+func prefixFTSTerms(terms []string) []string {
+	out := make([]string, len(terms))
+	for i, t := range terms {
+		out[i] = t
+		if strings.HasSuffix(t, "*") {
+			continue
+		}
+		inner := strings.Trim(t, `"`)
+		if len([]rune(inner)) >= 3 && !strings.ContainsAny(inner, " \t\n") {
+			out[i] = t + "*"
+		}
+	}
+	return out
 }
 
 func quoteFTSTerms(raw string) string {
