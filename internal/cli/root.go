@@ -85,6 +85,7 @@ func NewRootCmd() *cobra.Command {
 		newDaemonCmd(flags),
 		newServiceCmd(flags),
 		newSkillCmd(flags),
+		newSelfUpdateCmd(flags),
 	)
 	return root
 }

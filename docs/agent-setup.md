@@ -14,7 +14,13 @@ First check whether `isess` is already installed:
 command -v isess && isess --version
 ```
 
-If not installed (or upgrading), choose one of the two options below.
+If `isess` is already installed and you just want to upgrade it (along with installed skills and the background service), run:
+
+```sh
+isess self-update
+```
+
+Otherwise, if not installed (or upgrading from an older version without `self-update`), choose one of the two options below.
 
 ### Option A: Prebuilt binary from GitHub Releases (recommended)
 

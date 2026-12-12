@@ -76,6 +76,10 @@ isess daemon
 isess service install
 isess service restart
 isess service status
+
+# Self-update binary to the latest release (and refresh installed skills & background service)
+isess self-update --check
+isess self-update
 ```
 
 ## S3-Compatible Sync
