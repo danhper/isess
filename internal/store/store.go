@@ -1486,3 +1486,58 @@ func quoteFTSTerms(raw string) string {
 	}
 	return strings.Join(quoted, " ")
 }
+
+// FilterHints explains an empty result caused by a --repo or --machine value
+// that matches no session at all, such as a machine name passed as --repo.
+// It returns one line per filter that matches nothing, suggesting the flag
+// that does match when there is one.
+func (s *Store) FilterHints(ctx context.Context, repo, machine string) ([]string, error) {
+	count := func(where string, arg string) (int, error) {
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM sessions WHERE `+where+` LIMIT 1)`, "%"+strings.ToLower(arg)+"%").Scan(&n)
+		return n, err
+	}
+	const (
+		repoWhere      = "LOWER(repo_name) LIKE ?"
+		machineWhere   = "LOWER(machine_name) LIKE ?"
+		workspaceWhere = "LOWER(workspace_path) LIKE ?"
+	)
+	var hints []string
+	if v := strings.TrimSpace(repo); v != "" {
+		n, err := count(repoWhere, v)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			hint := fmt.Sprintf("No session has a repo matching %q.", v)
+			if m, err := count(machineWhere, v); err != nil {
+				return nil, err
+			} else if m > 0 {
+				hint += fmt.Sprintf(" %q is a machine: use --machine %s.", v, v)
+			} else if w, err := count(workspaceWhere, v); err != nil {
+				return nil, err
+			} else if w > 0 {
+				hint += fmt.Sprintf(" Some workspace paths match: try --workspace %s.", v)
+			}
+			hints = append(hints, hint)
+		}
+	}
+	if v := strings.TrimSpace(machine); v != "" {
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM sessions WHERE LOWER(machine_name) LIKE ? OR machine_id LIKE ? LIMIT 1)`,
+			"%"+strings.ToLower(v)+"%", "%"+strings.ToLower(v)+"%").Scan(&n)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			hint := fmt.Sprintf("No session is from a machine matching %q.", v)
+			if r, err := count(repoWhere, v); err != nil {
+				return nil, err
+			} else if r > 0 {
+				hint += fmt.Sprintf(" %q is a repo: use --repo %s.", v, v)
+			}
+			hints = append(hints, hint)
+		}
+	}
+	return hints, nil
+}

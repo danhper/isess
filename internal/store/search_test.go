@@ -290,3 +290,35 @@ func TestPlainFTSTerms(t *testing.T) {
 		t.Errorf("prefixFTSTerms = %v", got)
 	}
 }
+
+func TestFilterHintsSuggestTheRightFlag(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	b := &model.SessionBundle{Session: &model.Session{
+		ID: "claude_code:h", Agent: "claude_code", NativeID: "h", MachineID: "m-1", MachineName: "yona",
+		RepoName: "danhper/isess", WorkspacePath: "/home/d/work/scratch", UpdatedAt: 1,
+	}, Messages: []model.Message{{Seq: 1, Role: "user", Content: "hello"}}}
+	b.Session.ContentHash = model.ComputeHash(b)
+	if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		repo, machine string
+		want          []string
+	}{
+		{"isess", "yona", nil},
+		{"yona", "", []string{`No session has a repo matching "yona". "yona" is a machine: use --machine yona.`}},
+		{"scratch", "", []string{`No session has a repo matching "scratch". Some workspace paths match: try --workspace scratch.`}},
+		{"", "isess", []string{`No session is from a machine matching "isess". "isess" is a repo: use --repo isess.`}},
+		{"nope", "", []string{`No session has a repo matching "nope".`}},
+	}
+	for _, c := range cases {
+		got, err := st.FilterHints(ctx, c.repo, c.machine)
+		if err != nil {
+			t.Fatalf("FilterHints(%q, %q): %v", c.repo, c.machine, err)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("FilterHints(%q, %q) = %q, want %q", c.repo, c.machine, got, c.want)
+		}
+	}
+}

@@ -26,7 +26,7 @@ description: >-
    - Search with 2-4 distinctive words: a file name, an error string, a command (`"rm -rf"`), a tool, a hostname. Generic words such as `failed`, `fix` or `error` match everything.
    - Every term must appear in the session. Sessions with all terms in one message rank first; hits marked `terms spread across messages` have them in different messages. If nothing has every term, isess says so and falls back to any term, prefix-matched.
    - Use `"quoted phrases"` for exact phrases and `word*` for prefixes (`migrat*` finds migrate, migration, migrated).
-   - If the repo was renamed or older sessions live under a different folder, try `--repo <substr>` or `--workspace <substr>` instead of `--here`. Add `--machine`, `--agent` or `--since` when the user mentions them.
+   - If the repo was renamed or older sessions live under a different folder, try `--repo <substr>` or `--workspace <substr>` instead of `--here`. Add `--machine`, `--agent` or `--since` when the user mentions them; a computer's hostname (e.g. `yona`) is a `--machine`, not a `--repo`. `--since`/`--until` filter on a session's last update, so widen the window if a dated search comes up empty.
    - Skip the currently running session if it appears in the results.
 
 2. **Read the answer, not the whole transcript**:

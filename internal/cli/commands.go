@@ -297,7 +297,16 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				} else {
 					fmt.Fprintln(out, "No matching sessions.")
 				}
-				fmt.Fprintln(out, "Try fewer or different terms, a prefix such as deploy*, or widen the filters.")
+				hints, err := st.FilterHints(cmd.Context(), resolvedRepo, f.machine)
+				if err != nil {
+					return err
+				}
+				for _, h := range hints {
+					fmt.Fprintln(out, h)
+				}
+				if len(hints) == 0 {
+					fmt.Fprintln(out, "Try fewer or different terms, a prefix such as deploy*, or widen the filters.")
+				}
 				return nil
 			}
 			if hits[0].MatchMode == store.MatchAnyTerm {
@@ -418,6 +427,13 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			if len(sessions) == 0 {
 				if f.agent != "" || f.account != "" || resolvedRepo != "" || f.workspace != "" || f.machine != "" || f.file != "" || f.branch != "" || !since.IsZero() || !until.IsZero() {
 					fmt.Fprintln(out, "No matching sessions.")
+					hints, err := st.FilterHints(cmd.Context(), resolvedRepo, f.machine)
+					if err != nil {
+						return err
+					}
+					for _, h := range hints {
+						fmt.Fprintln(out, h)
+					}
 				} else {
 					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
 				}
