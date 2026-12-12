@@ -23,6 +23,7 @@ import (
 	"github.com/danhper/isess/internal/skill"
 	"github.com/danhper/isess/internal/store"
 	"github.com/danhper/isess/internal/update"
+	"github.com/spf13/cobra"
 )
 
 func buildTestReleaseServer(t *testing.T, tag string, binBytes []byte) *httptest.Server {
@@ -522,4 +523,182 @@ func TestSelfUpdateSkipFlagsForwardedToPostUpdate(t *testing.T) {
 	if !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("forwarded args = %v, want %v", gotArgs, want)
 	}
+}
+
+func TestSelfUpdateCustomizedServiceInteractivePrompt(t *testing.T) {
+	t.Run("accept overwrite preserves parsed config", func(t *testing.T) {
+		srv := buildTestReleaseServer(t, "v0.3.0", []byte("new-bin"))
+		tmp := t.TempDir()
+		binPath := filepath.Join(tmp, "isess")
+		if err := os.WriteFile(binPath, []byte("old-bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var calls [][]string
+		deps := selfUpdateDeps{
+			currentVersion: func() string { return "v0.2.2" },
+			goos:           runtime.GOOS,
+			goarch:         runtime.GOARCH,
+			executable:     func() (string, error) { return binPath, nil },
+			newClient: func(cur string) *update.Client {
+				return &update.Client{
+					APIBaseURL: srv.URL,
+					HTTPClient: srv.Client(),
+					SmokeTest:  func(ctx context.Context, p string) error { return nil },
+				}
+			},
+			isInteractive: func(cmd *cobra.Command) bool { return true },
+			runCommand: func(ctx context.Context, bin string, args ...string) ([]byte, []byte, error) {
+				calls = append(calls, append([]string(nil), args...))
+				if len(args) > 0 && args[0] == "self-update" {
+					rep := postUpdateReport{
+						Service: &daemon.ServiceUpdateResult{
+							Installed:   true,
+							Action:      "restarted",
+							Customized:  true,
+							ServicePath: "/h/Library/LaunchAgents/com.danhper.isess.plist",
+							ConfigPath:  "/h/custom/config.toml",
+							Note:        "service file has local modifications; restarted without overwriting",
+						},
+					}
+					raw, _ := json.Marshal(rep)
+					return raw, nil, nil
+				}
+				return []byte("Installed and started service\n"), nil, nil
+			},
+		}
+
+		cmd := newSelfUpdateCmdWithDeps(&appFlags{}, deps)
+		var out bytes.Buffer
+		cmd.SetIn(strings.NewReader("y\n"))
+		cmd.SetOut(&out)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+
+		if len(calls) != 2 {
+			t.Fatalf("expected post-update + service install calls, got %+v", calls)
+		}
+		wantInstall := []string{"--config", "/h/custom/config.toml", "service", "install"}
+		if !reflect.DeepEqual(calls[1], wantInstall) {
+			t.Fatalf("service install args = %v, want %v", calls[1], wantInstall)
+		}
+		if !strings.Contains(out.String(), "Service:   updated") {
+			t.Fatalf("expected updated service output, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("decline overwrite keeps customized service", func(t *testing.T) {
+		srv := buildTestReleaseServer(t, "v0.3.0", []byte("new-bin"))
+		tmp := t.TempDir()
+		binPath := filepath.Join(tmp, "isess")
+		if err := os.WriteFile(binPath, []byte("old-bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var calls [][]string
+		deps := selfUpdateDeps{
+			currentVersion: func() string { return "v0.2.2" },
+			goos:           runtime.GOOS,
+			goarch:         runtime.GOARCH,
+			executable:     func() (string, error) { return binPath, nil },
+			newClient: func(cur string) *update.Client {
+				return &update.Client{
+					APIBaseURL: srv.URL,
+					HTTPClient: srv.Client(),
+					SmokeTest:  func(ctx context.Context, p string) error { return nil },
+				}
+			},
+			isInteractive: func(cmd *cobra.Command) bool { return true },
+			runCommand: func(ctx context.Context, bin string, args ...string) ([]byte, []byte, error) {
+				calls = append(calls, append([]string(nil), args...))
+				rep := postUpdateReport{
+					Service: &daemon.ServiceUpdateResult{
+						Installed:   true,
+						Action:      "restarted",
+						Customized:  true,
+						Unparseable: true,
+						ServicePath: "/h/Library/LaunchAgents/com.danhper.isess.plist",
+						Note:        "service file could not be parsed (e.g. binary plist or custom format); restarted without overwriting",
+					},
+				}
+				raw, _ := json.Marshal(rep)
+				return raw, nil, nil
+			},
+		}
+
+		cmd := newSelfUpdateCmdWithDeps(&appFlags{}, deps)
+		var out bytes.Buffer
+		cmd.SetIn(strings.NewReader("\n"))
+		cmd.SetOut(&out)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+
+		if len(calls) != 1 {
+			t.Fatalf("expected only post-update call when declining overwrite, got %+v", calls)
+		}
+		text := out.String()
+		for _, want := range []string{"could not be parsed", "Overwrite it with the updated default template? [y/N]", "Service:   restarted", "isess service install"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("output missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("non-interactive never prompts and keeps customized service", func(t *testing.T) {
+		srv := buildTestReleaseServer(t, "v0.3.0", []byte("new-bin"))
+		tmp := t.TempDir()
+		binPath := filepath.Join(tmp, "isess")
+		if err := os.WriteFile(binPath, []byte("old-bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		var calls [][]string
+		deps := selfUpdateDeps{
+			currentVersion: func() string { return "v0.2.2" },
+			goos:           runtime.GOOS,
+			goarch:         runtime.GOARCH,
+			executable:     func() (string, error) { return binPath, nil },
+			newClient: func(cur string) *update.Client {
+				return &update.Client{
+					APIBaseURL: srv.URL,
+					HTTPClient: srv.Client(),
+					SmokeTest:  func(ctx context.Context, p string) error { return nil },
+				}
+			},
+			isInteractive: func(cmd *cobra.Command) bool { return false },
+			runCommand: func(ctx context.Context, bin string, args ...string) ([]byte, []byte, error) {
+				calls = append(calls, append([]string(nil), args...))
+				rep := postUpdateReport{
+					Service: &daemon.ServiceUpdateResult{
+						Installed:   true,
+						Action:      "restarted",
+						Customized:  true,
+						ServicePath: "/h/Library/LaunchAgents/com.danhper.isess.plist",
+						Note:        "service file has local modifications; restarted without overwriting",
+					},
+				}
+				raw, _ := json.Marshal(rep)
+				return raw, nil, nil
+			},
+		}
+
+		cmd := newSelfUpdateCmdWithDeps(&appFlags{}, deps)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+
+		if len(calls) != 1 {
+			t.Fatalf("expected only 1 call in non-interactive mode, got %+v", calls)
+		}
+		if strings.Contains(out.String(), "Overwrite") {
+			t.Fatalf("unexpected prompt in non-interactive mode:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "restarted without overwriting") {
+			t.Fatalf("expected non-interactive note:\n%s", out.String())
+		}
+	})
 }

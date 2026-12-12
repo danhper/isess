@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -47,6 +48,8 @@ type selfUpdateDeps struct {
 	skillManager   func(cfg config.Config) (*skill.Manager, error)
 	inspectService func(binPath, configPath, logDir string) (daemon.ServiceUpdateResult, error)
 	syncService    func(binPath, configPath, logDir string, binaryUpdated bool) (daemon.ServiceUpdateResult, error)
+	installService func(binPath, configPath, logDir string) (string, error)
+	isInteractive  func(cmd *cobra.Command) bool
 	runCommand     func(ctx context.Context, binPath string, args ...string) (stdout, stderr []byte, err error)
 }
 
@@ -60,6 +63,8 @@ func defaultSelfUpdateDeps() selfUpdateDeps {
 		skillManager:   skill.ManagerForConfig,
 		inspectService: daemon.InspectService,
 		syncService:    daemon.SyncService,
+		installService: daemon.InstallService,
+		isInteractive:  isInteractiveInput,
 		runCommand: func(ctx context.Context, binPath string, args ...string) ([]byte, []byte, error) {
 			cmd := exec.CommandContext(ctx, binPath, args...)
 			var stdout, stderr bytes.Buffer
@@ -213,6 +218,13 @@ func runSelfUpdate(cmd *cobra.Command, flags *appFlags, opts *selfUpdateOptions,
 		mergePostUpdateReport(&report, postRep)
 	}
 
+	if !opts.skipService && !opts.asJSON && report.Service != nil && report.Service.Customized {
+		interactive := deps.isInteractive != nil && deps.isInteractive(cmd)
+		if interactive {
+			maybeOverwriteCustomizedService(ctx, cmd, exePath, flags, &report, deps)
+		}
+	}
+
 	if err := writeSelfUpdateOutput(cmd.OutOrStdout(), report, opts.asJSON, false); err != nil {
 		return err
 	}
@@ -220,6 +232,81 @@ func runSelfUpdate(cmd *cobra.Command, flags *appFlags, opts *selfUpdateOptions,
 		return fmt.Errorf("post-update completed with errors: %s", strings.Join(report.Errors, "; "))
 	}
 	return nil
+}
+
+func maybeOverwriteCustomizedService(
+	ctx context.Context,
+	cmd *cobra.Command,
+	exePath string,
+	flags *appFlags,
+	report *selfUpdateReport,
+	deps selfUpdateDeps,
+) {
+	svc := report.Service
+	out := cmd.OutOrStdout()
+	if svc.Unparseable {
+		fmt.Fprintf(out, "Service file %s could not be parsed (e.g. binary plist or custom format).\n", svc.ServicePath)
+		fmt.Fprintln(out, "Existing --config and log paths could not be read; overwriting will use default paths.")
+	} else {
+		fmt.Fprintf(out, "Service file %s has local modifications.\n", svc.ServicePath)
+	}
+	fmt.Fprint(out, "Overwrite it with the updated default template? [y/N]: ")
+
+	reader := bufio.NewReader(cmd.InOrStdin())
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return
+	}
+
+	cfgPath := flags.configPath
+	if cfgPath == "" {
+		cfgPath = svc.ConfigPath
+	}
+
+	if report.BinaryUpdated {
+		var args []string
+		if cfgPath != "" {
+			args = append(args, "--config", cfgPath)
+		}
+		if flags.dbPath != "" {
+			args = append(args, "--db", flags.dbPath)
+		}
+		args = append(args, "service", "install")
+		_, stderr, rerr := deps.runCommand(ctx, exePath, args...)
+		if rerr != nil {
+			report.Errors = append(report.Errors, fmt.Sprintf("overwriting background service: %s", nonEmpty(strings.TrimSpace(string(stderr)), rerr.Error())))
+			return
+		}
+		svc.Action = "updated"
+		svc.Customized = false
+		svc.Unparseable = false
+		svc.Note = ""
+		return
+	}
+
+	cfg, cerr := flags.loadConfig()
+	if cerr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("loading config to update service: %v", cerr))
+		return
+	}
+	installSvc := deps.installService
+	if installSvc == nil {
+		installSvc = daemon.InstallService
+	}
+	svcPath, ierr := installSvc(exePath, cfgPath, filepath.Dir(cfg.DBPath))
+	if ierr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("overwriting background service: %v", ierr))
+		return
+	}
+	svc.ServicePath = svcPath
+	svc.Action = "updated"
+	svc.Customized = false
+	svc.Unparseable = false
+	svc.Note = ""
 }
 
 func runPostUpdateCmd(cmd *cobra.Command, flags *appFlags, opts *selfUpdateOptions, deps selfUpdateDeps) error {
@@ -548,11 +635,21 @@ func printPostUpdateSummary(out io.Writer, skillsRes []skill.ActionResult, svc *
 	if svc != nil {
 		switch svc.Action {
 		case "updated", "restarted":
-			if svc.ServicePath != "" {
-				fmt.Fprintf(out, "Service:   %s (%s)\n", svc.Action, svc.ServicePath)
-			} else {
-				fmt.Fprintf(out, "Service:   %s\n", svc.Action)
+			suffix := ""
+			if svc.Note != "" {
+				suffix = " — " + svc.Note + " (run `isess service install` to replace with the default template)"
 			}
+			if svc.ServicePath != "" {
+				fmt.Fprintf(out, "Service:   %s (%s)%s\n", svc.Action, svc.ServicePath, suffix)
+			} else {
+				fmt.Fprintf(out, "Service:   %s%s\n", svc.Action, suffix)
+			}
+		case "customized":
+			note := svc.Note
+			if note == "" {
+				note = "service file has local modifications; left unchanged"
+			}
+			fmt.Fprintf(out, "Service:   customized (%s) — %s (run `isess service install` to replace with the default template)\n", svc.ServicePath, note)
 		case "skipped":
 			fmt.Fprintf(out, "Service:   skipped (%s)\n", svc.Note)
 		case "up to date":

@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,8 +16,9 @@ import (
 )
 
 const (
-	launchdLabel = "com.danhper.isess"
-	systemdUnit  = "isess.service"
+	launchdLabel       = "com.danhper.isess"
+	systemdUnit        = "isess.service"
+	managedStampPrefix = "isess-managed sha256:"
 )
 
 type serviceEnv struct {
@@ -54,12 +57,29 @@ func (e serviceEnv) servicePath() (string, error) {
 func (e serviceEnv) renderService(binPath, configPath, logDir string) (string, error) {
 	switch e.goos {
 	case "darwin":
-		argsXML := fmt.Sprintf("    <string>%s</string>\n    <string>daemon</string>\n", xmlEscape(binPath))
-		if configPath != "" {
-			argsXML += fmt.Sprintf("    <string>--config</string>\n    <string>%s</string>\n", xmlEscape(configPath))
-		}
-		logPath := filepath.Join(logDir, "daemon.log")
-		return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+		body := renderDarwinPlistBody(binPath, configPath, logDir, true)
+		return stampDarwinPlist(body), nil
+
+	case "linux":
+		body := renderSystemdUnitBody(binPath, configPath)
+		return stampSystemdUnit(body), nil
+
+	default:
+		return "", fmt.Errorf("unsupported OS %s", e.goos)
+	}
+}
+
+func renderDarwinPlistBody(binPath, configPath, logDir string, materializeDataless bool) string {
+	argsXML := fmt.Sprintf("    <string>%s</string>\n    <string>daemon</string>\n", xmlEscape(binPath))
+	if configPath != "" {
+		argsXML += fmt.Sprintf("    <string>--config</string>\n    <string>%s</string>\n", xmlEscape(configPath))
+	}
+	logPath := filepath.Join(logDir, "daemon.log")
+	materializeXML := ""
+	if materializeDataless {
+		materializeXML = "  <key>MaterializeDatalessFiles</key>\n  <true/>\n"
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -72,22 +92,21 @@ func (e serviceEnv) renderService(binPath, configPath, logDir string) (string, e
   <true/>
   <key>KeepAlive</key>
   <true/>
-  <key>MaterializeDatalessFiles</key>
-  <true/>
-  <key>StandardOutPath</key>
+%s  <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>
   <string>%s</string>
 </dict>
 </plist>
-`, launchdLabel, argsXML, xmlEscape(logPath), xmlEscape(logPath)), nil
+`, launchdLabel, argsXML, materializeXML, xmlEscape(logPath), xmlEscape(logPath))
+}
 
-	case "linux":
-		execLine := fmt.Sprintf("%q daemon", binPath)
-		if configPath != "" {
-			execLine += fmt.Sprintf(" --config %q", configPath)
-		}
-		return fmt.Sprintf(`[Unit]
+func renderSystemdUnitBody(binPath, configPath string) string {
+	execLine := fmt.Sprintf("%q daemon", binPath)
+	if configPath != "" {
+		execLine += fmt.Sprintf(" --config %q", configPath)
+	}
+	return fmt.Sprintf(`[Unit]
 Description=isess agent session indexer and sync daemon
 After=network.target
 
@@ -98,10 +117,96 @@ RestartSec=10
 
 [Install]
 WantedBy=default.target
-`, execLine), nil
+`, execLine)
+}
 
+func contentSHA256(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func stampDarwinPlist(body string) string {
+	stamp := fmt.Sprintf("<!-- %s%s -->\n", managedStampPrefix, contentSHA256(body))
+	const anchor = "<plist version=\"1.0\">\n"
+	if idx := strings.Index(body, anchor); idx >= 0 {
+		return body[:idx] + stamp + body[idx:]
+	}
+	return stamp + body
+}
+
+func stampSystemdUnit(body string) string {
+	return fmt.Sprintf("# %s%s\n%s", managedStampPrefix, contentSHA256(body), body)
+}
+
+// verifyManagedStamp checks whether data carries a valid isess-managed SHA-256
+// comment matching the rest of the file. Any hand-edit (or conversion to a
+// binary plist) invalidates or removes the stamp.
+func verifyManagedStamp(goos string, data []byte) (hasStamp bool, valid bool) {
+	lines := strings.SplitAfter(string(data), "\n")
+	stampIdx := -1
+	var wantHex string
+
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		var candidate string
+		switch goos {
+		case "darwin":
+			if strings.HasPrefix(trimmed, "<!-- "+managedStampPrefix) && strings.HasSuffix(trimmed, " -->") {
+				candidate = strings.TrimSuffix(strings.TrimPrefix(trimmed, "<!-- "+managedStampPrefix), " -->")
+			}
+		case "linux":
+			if strings.HasPrefix(trimmed, "# "+managedStampPrefix) {
+				candidate = strings.TrimPrefix(trimmed, "# "+managedStampPrefix)
+			}
+		}
+		if candidate == "" {
+			continue
+		}
+		if stampIdx >= 0 {
+			// Ambiguous duplicate stamp.
+			return true, false
+		}
+		stampIdx = i
+		wantHex = strings.TrimSpace(candidate)
+	}
+
+	if stampIdx < 0 {
+		return false, false
+	}
+	if len(wantHex) != 64 {
+		return true, false
+	}
+	if _, err := hex.DecodeString(wantHex); err != nil {
+		return true, false
+	}
+
+	var b strings.Builder
+	for i, line := range lines {
+		if i == stampIdx {
+			continue
+		}
+		b.WriteString(line)
+	}
+	return true, contentSHA256(b.String()) == strings.ToLower(wantHex)
+}
+
+// matchesLegacyServiceTemplate checks whether an unstamped file exactly matches
+// one of the templates shipped by isess v0.1.0–v0.2.2 before hash comments
+// were introduced.
+func matchesLegacyServiceTemplate(goos string, data []byte, parsed parsedService, fallbackLogDir string) bool {
+	content := string(data)
+	switch goos {
+	case "darwin":
+		logDir := parsed.logDir
+		if logDir == "" {
+			logDir = fallbackLogDir
+		}
+		return content == renderDarwinPlistBody(parsed.binPath, parsed.configPath, logDir, true) ||
+			content == renderDarwinPlistBody(parsed.binPath, parsed.configPath, logDir, false)
+	case "linux":
+		return content == renderSystemdUnitBody(parsed.binPath, parsed.configPath)
 	default:
-		return "", fmt.Errorf("unsupported OS %s", e.goos)
+		return false
 	}
 }
 
@@ -276,9 +381,12 @@ func xmlEscape(s string) string {
 // the OS background service during self-update.
 type ServiceUpdateResult struct {
 	Installed   bool   `json:"installed"`
-	Action      string `json:"action"` // "not installed", "up to date", "outdated", "updated", "restarted", "skipped", "unsupported"
+	Action      string `json:"action"` // "not installed", "up to date", "outdated", "updated", "restarted", "customized", "skipped", "unsupported"
+	Customized  bool   `json:"customized,omitempty"`
+	Unparseable bool   `json:"unparseable,omitempty"`
 	ServicePath string `json:"service_path,omitempty"`
 	BinaryPath  string `json:"binary_path,omitempty"`
+	ConfigPath  string `json:"config_path,omitempty"`
 	Note        string `json:"note,omitempty"`
 }
 
@@ -290,8 +398,9 @@ func InspectService(binPath, configPath, logDir string) (ServiceUpdateResult, er
 }
 
 // SyncService updates and reloads an installed OS background service if its
-// definition is outdated, or restarts it when binaryUpdated is true. If the
-// service is not installed, it does nothing.
+// definition is managed and outdated, or restarts it when binaryUpdated is
+// true. Customized or unparseable service files are never overwritten
+// automatically; when binaryUpdated is true they are restarted in place.
 func SyncService(binPath, configPath, logDir string, binaryUpdated bool) (ServiceUpdateResult, error) {
 	return defaultServiceEnv().syncService(binPath, configPath, logDir, binaryUpdated)
 }
@@ -302,7 +411,8 @@ type servicePlan struct {
 	targetConfig string
 	targetLogDir string
 	needsRewrite bool
-	canAct       bool
+	canRestart   bool
+	canRewrite   bool
 }
 
 func (e serviceEnv) planServiceSync(binPath, configPath, logDir string) (servicePlan, error) {
@@ -342,24 +452,38 @@ func (e serviceEnv) planServiceSync(binPath, configPath, logDir string) (service
 		return servicePlan{}, err
 	}
 
-	existingBin, existingConfig, existingLogDir := parseInstalledService(e.goos, existingBytes)
+	parsed, parseOK := parseInstalledService(e.goos, existingBytes)
+	if !parseOK {
+		return servicePlan{
+			res: ServiceUpdateResult{
+				Installed:   true,
+				Action:      "customized",
+				Customized:  true,
+				Unparseable: true,
+				ServicePath: svcPath,
+				ConfigPath:  configPath,
+				Note:        "service file could not be parsed (e.g. binary plist or custom format); left unchanged",
+			},
+			canRestart: true,
+		}, nil
+	}
 
 	targetConfig := configPath
 	if targetConfig == "" {
-		targetConfig = existingConfig
+		targetConfig = parsed.configPath
 	}
-	targetLogDir := existingLogDir
+	targetLogDir := parsed.logDir
 	if targetLogDir == "" {
 		targetLogDir = logDir
 	}
 
 	targetBin := binPath
-	if existingBin != "" {
-		if sameExecutablePath(existingBin, binPath) {
+	if parsed.binPath != "" {
+		if sameExecutablePath(parsed.binPath, binPath) {
 			// Preserve the exact path recorded in the service file (e.g. a
 			// stable symlink such as ~/.local/bin/isess).
-			targetBin = existingBin
-		} else if _, statErr := os.Stat(existingBin); statErr == nil {
+			targetBin = parsed.binPath
+		} else if _, statErr := os.Stat(parsed.binPath); statErr == nil {
 			// Existing service points to a different binary that still exists;
 			// avoid hijacking it unexpectedly.
 			return servicePlan{
@@ -367,12 +491,35 @@ func (e serviceEnv) planServiceSync(binPath, configPath, logDir string) (service
 					Installed:   true,
 					Action:      "skipped",
 					ServicePath: svcPath,
-					BinaryPath:  existingBin,
-					Note:        fmt.Sprintf("service uses a different binary (%s); run `isess service install` to switch it to %s", existingBin, binPath),
+					BinaryPath:  parsed.binPath,
+					ConfigPath:  parsed.configPath,
+					Note:        fmt.Sprintf("service uses a different binary (%s); run `isess service install` to switch it to %s", parsed.binPath, binPath),
 				},
 			}, nil
 		}
-		// If existingBin no longer exists on disk, repair it to binPath.
+		// If parsed.binPath no longer exists on disk, repair it to binPath.
+	}
+
+	hasStamp, stampValid := verifyManagedStamp(e.goos, existingBytes)
+	managedUnmodified := (hasStamp && stampValid) ||
+		(!hasStamp && matchesLegacyServiceTemplate(e.goos, existingBytes, parsed, logDir))
+
+	if !managedUnmodified {
+		return servicePlan{
+			res: ServiceUpdateResult{
+				Installed:   true,
+				Action:      "customized",
+				Customized:  true,
+				ServicePath: svcPath,
+				BinaryPath:  targetBin,
+				ConfigPath:  targetConfig,
+				Note:        "service file has local modifications; left unchanged",
+			},
+			targetBin:    targetBin,
+			targetConfig: targetConfig,
+			targetLogDir: targetLogDir,
+			canRestart:   true,
+		}, nil
 	}
 
 	want, err := e.renderService(targetBin, targetConfig, targetLogDir)
@@ -390,12 +537,14 @@ func (e serviceEnv) planServiceSync(binPath, configPath, logDir string) (service
 			Action:      action,
 			ServicePath: svcPath,
 			BinaryPath:  targetBin,
+			ConfigPath:  targetConfig,
 		},
 		targetBin:    targetBin,
 		targetConfig: targetConfig,
 		targetLogDir: targetLogDir,
 		needsRewrite: needsRewrite,
-		canAct:       true,
+		canRewrite:   true,
+		canRestart:   true,
 	}, nil
 }
 
@@ -412,11 +561,8 @@ func (e serviceEnv) syncService(binPath, configPath, logDir string, binaryUpdate
 	if err != nil {
 		return ServiceUpdateResult{}, err
 	}
-	if !plan.canAct {
-		return plan.res, nil
-	}
 
-	if plan.needsRewrite {
+	if plan.canRewrite && plan.needsRewrite {
 		svcPath, err := e.installService(plan.targetBin, plan.targetConfig, plan.targetLogDir)
 		if err != nil {
 			plan.res.ServicePath = svcPath
@@ -427,7 +573,7 @@ func (e serviceEnv) syncService(binPath, configPath, logDir string, binaryUpdate
 		return plan.res, nil
 	}
 
-	if binaryUpdated {
+	if plan.canRestart && binaryUpdated {
 		svcPath, err := e.restartService()
 		if err != nil {
 			plan.res.ServicePath = svcPath
@@ -435,10 +581,14 @@ func (e serviceEnv) syncService(binPath, configPath, logDir string, binaryUpdate
 		}
 		plan.res.ServicePath = svcPath
 		plan.res.Action = "restarted"
+		if plan.res.Unparseable {
+			plan.res.Note = "service file could not be parsed (e.g. binary plist or custom format); restarted without overwriting"
+		} else if plan.res.Customized {
+			plan.res.Note = "service file has local modifications; restarted without overwriting"
+		}
 		return plan.res, nil
 	}
 
-	plan.res.Action = "up to date"
 	return plan.res, nil
 }
 
@@ -458,24 +608,31 @@ func sameExecutablePath(a, b string) bool {
 	return false
 }
 
-func parseInstalledService(goos string, data []byte) (binPath, configPath, logDir string) {
+type parsedService struct {
+	binPath    string
+	configPath string
+	logDir     string
+}
+
+func parseInstalledService(goos string, data []byte) (parsedService, bool) {
 	switch goos {
 	case "darwin":
 		return parseDarwinPlist(data)
 	case "linux":
-		binPath, configPath = parseSystemdUnit(data)
-		return binPath, configPath, ""
+		binPath, configPath, ok := parseSystemdUnit(data)
+		return parsedService{binPath: binPath, configPath: configPath}, ok
 	default:
-		return "", "", ""
+		return parsedService{}, false
 	}
 }
 
-func parseDarwinPlist(data []byte) (binPath, configPath, logDir string) {
+func parseDarwinPlist(data []byte) (parsedService, bool) {
 	dec := xml.NewDecoder(strings.NewReader(string(data)))
 	var currentKey string
 	var inArgs bool
 	var args []string
 	var dictDepth int
+	var logDir string
 
 	for {
 		tok, err := dec.Token()
@@ -483,7 +640,9 @@ func parseDarwinPlist(data []byte) (binPath, configPath, logDir string) {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			break
+			// Binary plist or malformed XML: fail closed rather than silently
+			// treating missing fields as defaults.
+			return parsedService{}, false
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -493,9 +652,10 @@ func parseDarwinPlist(data []byte) (binPath, configPath, logDir string) {
 			case "key":
 				if dictDepth == 1 {
 					var k string
-					if dec.DecodeElement(&k, &t) == nil {
-						currentKey = strings.TrimSpace(k)
+					if err := dec.DecodeElement(&k, &t); err != nil {
+						return parsedService{}, false
 					}
+					currentKey = strings.TrimSpace(k)
 				}
 			case "array":
 				if dictDepth == 1 && currentKey == "ProgramArguments" {
@@ -503,13 +663,14 @@ func parseDarwinPlist(data []byte) (binPath, configPath, logDir string) {
 				}
 			case "string":
 				var val string
-				if dec.DecodeElement(&val, &t) == nil {
-					if inArgs {
-						args = append(args, val)
-					} else if dictDepth == 1 && currentKey == "StandardOutPath" && val != "" {
-						logDir = filepath.Dir(val)
-						currentKey = ""
-					}
+				if err := dec.DecodeElement(&val, &t); err != nil {
+					return parsedService{}, false
+				}
+				if inArgs {
+					args = append(args, val)
+				} else if dictDepth == 1 && currentKey == "StandardOutPath" && val != "" {
+					logDir = filepath.Dir(val)
+					currentKey = ""
 				}
 			}
 		case xml.EndElement:
@@ -527,11 +688,14 @@ func parseDarwinPlist(data []byte) (binPath, configPath, logDir string) {
 		}
 	}
 
-	binPath, configPath = extractServiceArgs(args)
-	return binPath, configPath, logDir
+	binPath, configPath := extractServiceArgs(args)
+	if binPath == "" {
+		return parsedService{}, false
+	}
+	return parsedService{binPath: binPath, configPath: configPath, logDir: logDir}, true
 }
 
-func parseSystemdUnit(data []byte) (binPath, configPath string) {
+func parseSystemdUnit(data []byte) (binPath, configPath string, ok bool) {
 	for _, rawLine := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if !strings.HasPrefix(line, "ExecStart=") {
@@ -539,9 +703,10 @@ func parseSystemdUnit(data []byte) (binPath, configPath string) {
 		}
 		val := strings.TrimSpace(strings.TrimPrefix(line, "ExecStart="))
 		args := splitExecStart(val)
-		return extractServiceArgs(args)
+		binPath, configPath = extractServiceArgs(args)
+		return binPath, configPath, binPath != ""
 	}
-	return "", ""
+	return "", "", false
 }
 
 func extractServiceArgs(args []string) (binPath, configPath string) {

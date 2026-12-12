@@ -348,24 +348,8 @@ func TestSyncServiceDarwinUpdatesOutdatedPlistAndPreservesConfig(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(svcPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Old plist without MaterializeDatalessFiles.
-	oldPlist := `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>` + launchdLabel + `</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>` + binPath + `</string>
-    <string>daemon</string>
-    <string>--config</string>
-    <string>` + customConfig + `</string>
-  </array>
-  <key>StandardOutPath</key>
-  <string>` + filepath.Join(customLogDir, "daemon.log") + `</string>
-</dict>
-</plist>
-`
+	// Old pre-stamp v0.1.0–v0.2.0 plist without MaterializeDatalessFiles.
+	oldPlist := renderDarwinPlistBody(binPath, customConfig, customLogDir, false)
 	if err := os.WriteFile(svcPath, []byte(oldPlist), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -520,8 +504,8 @@ func TestSyncServiceLinuxPreservesQuotedConfigAndRestarts(t *testing.T) {
 		t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
 	}
 
-	// Simulate an outdated unit file -> should rewrite preserving cfgPath.
-	if err := os.WriteFile(svcPath, []byte("[Unit]\nDescription=old\n[Service]\nExecStart=\""+binPath+"\" daemon --config \""+cfgPath+"\"\n"), 0o644); err != nil {
+	// Simulate an outdated managed unit (pre-stamp v0.1.0–v0.2.2) -> should rewrite preserving cfgPath and adding stamp.
+	if err := os.WriteFile(svcPath, []byte(renderSystemdUnitBody(binPath, cfgPath)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	calls = nil
@@ -538,6 +522,9 @@ func TestSyncServiceLinuxPreservesQuotedConfigAndRestarts(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "--config \""+cfgPath+"\"") {
 		t.Fatalf("updated unit lost --config:\n%s", string(raw))
+	}
+	if hasStamp, valid := verifyManagedStamp("linux", raw); !hasStamp || !valid {
+		t.Fatalf("expected valid managed stamp after update, got hasStamp=%v valid=%v\n%s", hasStamp, valid, string(raw))
 	}
 }
 
@@ -609,5 +596,213 @@ func TestSyncServiceSkipsDifferentExistingBinaryAndPreservesSymlink(t *testing.T
 	}
 	if res.Action != "updated" || res.BinaryPath != binB {
 		t.Fatalf("got %+v, want updated with %s", res, binB)
+	}
+}
+
+func TestSyncServicePreservesHandEditedDarwinPlist(t *testing.T) {
+	home := t.TempDir()
+	binPath := filepath.Join(home, "isess")
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(home, "logs")
+
+	var calls []recordedCall
+	env := serviceEnv{
+		goos:    "darwin",
+		homeDir: func() (string, error) { return home, nil },
+		getuid:  func() int { return 501 },
+		runCombined: func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, recordedCall{name: name, args: args})
+			return nil, nil
+		},
+	}
+
+	svcPath, err := env.installService(binPath, "", logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(svcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate user hand-editing the stamped plist to add EnvironmentVariables.
+	customized := strings.Replace(
+		string(raw),
+		"</dict>",
+		"  <key>EnvironmentVariables</key>\n  <dict><key>ISESS_PPROF</key><string>127.0.0.1:6061</string></dict>\n</dict>",
+		1,
+	)
+	if err := os.WriteFile(svcPath, []byte(customized), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+
+	// Inspect should report customized without modifying anything.
+	insp, err := env.inspectService(binPath, "", logDir)
+	if err != nil {
+		t.Fatalf("inspectService: %v", err)
+	}
+	if !insp.Installed || !insp.Customized || insp.Action != "customized" {
+		t.Fatalf("inspectService = %+v, want customized", insp)
+	}
+
+	// Sync with binaryUpdated=false should leave it alone and not restart.
+	res, err := env.syncService(binPath, "", logDir, false)
+	if err != nil {
+		t.Fatalf("syncService(false): %v", err)
+	}
+	if !res.Customized || res.Action != "customized" || len(calls) != 0 {
+		t.Fatalf("syncService(false) = %+v calls=%+v", res, calls)
+	}
+
+	// Sync with binaryUpdated=true should restart WITHOUT overwriting the custom plist!
+	res, err = env.syncService(binPath, "", logDir, true)
+	if err != nil {
+		t.Fatalf("syncService(true): %v", err)
+	}
+	if !res.Customized || res.Action != "restarted" {
+		t.Fatalf("syncService(true) = %+v, want customized + restarted", res)
+	}
+	after, _ := os.ReadFile(svcPath)
+	if string(after) != customized {
+		t.Fatalf("hand-edited plist was overwritten!\ngot:\n%s\nwant:\n%s", string(after), customized)
+	}
+	wantCalls := []recordedCall{
+		{name: "launchctl", args: []string{"kickstart", "-k", "gui/501/" + launchdLabel}},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
+	}
+}
+
+func TestSyncServicePreservesHandEditedLinuxUnit(t *testing.T) {
+	home := t.TempDir()
+	binPath := filepath.Join(home, "isess")
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []recordedCall
+	env := serviceEnv{
+		goos:    "linux",
+		homeDir: func() (string, error) { return home, nil },
+		getuid:  func() int { return 1000 },
+		runCombined: func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, recordedCall{name: name, args: args})
+			return nil, nil
+		},
+	}
+
+	svcPath, err := env.installService(binPath, "", filepath.Join(home, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(svcPath)
+	customized := strings.Replace(string(raw), "Restart=on-failure\n", "Restart=on-failure\nEnvironment=ISESS_PPROF=127.0.0.1:6061\n", 1)
+	if err := os.WriteFile(svcPath, []byte(customized), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+
+	res, err := env.syncService(binPath, "", filepath.Join(home, "logs"), true)
+	if err != nil {
+		t.Fatalf("syncService: %v", err)
+	}
+	if !res.Customized || res.Action != "restarted" {
+		t.Fatalf("got %+v, want customized + restarted", res)
+	}
+	after, _ := os.ReadFile(svcPath)
+	if string(after) != customized {
+		t.Fatalf("hand-edited systemd unit was overwritten!")
+	}
+}
+
+func TestSyncServicePreservesBinaryPlist(t *testing.T) {
+	home := t.TempDir()
+	binPath := filepath.Join(home, "isess")
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svcPath := filepath.Join(home, "Library", "LaunchAgents", launchdLabel+".plist")
+	if err := os.MkdirAll(filepath.Dir(svcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binaryPlist := []byte("bplist00\x00\x01\x02\x03not-xml")
+	if err := os.WriteFile(svcPath, binaryPlist, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []recordedCall
+	env := serviceEnv{
+		goos:    "darwin",
+		homeDir: func() (string, error) { return home, nil },
+		getuid:  func() int { return 501 },
+		runCombined: func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, recordedCall{name: name, args: args})
+			return nil, nil
+		},
+	}
+
+	// Must NOT overwrite binary plist; still restarts when binaryUpdated=true.
+	res, err := env.syncService(binPath, "", filepath.Join(home, "logs"), true)
+	if err != nil {
+		t.Fatalf("syncService: %v", err)
+	}
+	if !res.Installed || !res.Customized || !res.Unparseable || res.Action != "restarted" {
+		t.Fatalf("got %+v, want installed+customized+unparseable+restarted", res)
+	}
+	after, _ := os.ReadFile(svcPath)
+	if string(after) != string(binaryPlist) {
+		t.Fatalf("binary plist was overwritten!")
+	}
+	wantCalls := []recordedCall{
+		{name: "launchctl", args: []string{"kickstart", "-k", "gui/501/" + launchdLabel}},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("calls = %+v, want %+v", calls, wantCalls)
+	}
+}
+
+func TestSyncServiceAutoUpdatesFutureStampedTemplate(t *testing.T) {
+	home := t.TempDir()
+	binPath := filepath.Join(home, "isess")
+	if err := os.WriteFile(binPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(home, "logs")
+	svcPath := filepath.Join(home, ".config", "systemd", "user", systemdUnit)
+	if err := os.MkdirAll(filepath.Dir(svcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an unmodified file written by an older/future stamped template
+	// (different body, but its embedded SHA-256 stamp matches that body).
+	olderBody := "[Unit]\nDescription=older isess template\n\n[Service]\nExecStart=\"" + binPath + "\" daemon\n"
+	stampedOlder := stampSystemdUnit(olderBody)
+	if err := os.WriteFile(svcPath, []byte(stampedOlder), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := serviceEnv{
+		goos:        "linux",
+		homeDir:     func() (string, error) { return home, nil },
+		getuid:      func() int { return 1000 },
+		runCombined: func(name string, args ...string) ([]byte, error) { return nil, nil },
+	}
+
+	res, err := env.syncService(binPath, "", logDir, false)
+	if err != nil {
+		t.Fatalf("syncService: %v", err)
+	}
+	if res.Customized || res.Action != "updated" {
+		t.Fatalf("got %+v, want non-customized updated", res)
+	}
+	after, _ := os.ReadFile(svcPath)
+	if hasStamp, valid := verifyManagedStamp("linux", after); !hasStamp || !valid {
+		t.Fatalf("updated unit missing valid stamp:\n%s", string(after))
+	}
+	if !strings.Contains(string(after), "Restart=on-failure") {
+		t.Fatalf("expected new template body:\n%s", string(after))
 	}
 }
