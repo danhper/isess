@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -113,5 +114,69 @@ func TestCursorStoreCacheInvalidation(t *testing.T) {
 	}
 	if ids := discoverIDs(t, opts); len(ids) != 2 {
 		t.Fatalf("after insert ids = %v, want 2 composers", ids)
+	}
+}
+
+func TestCursorStoreCacheWithAdvancingAndWideningSince(t *testing.T) {
+	vscdb := filepath.Join(t.TempDir(), "state.vscdb")
+	db, err := sql.Open("sqlite", vscdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(`CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)`)
+
+	tOld := time.Date(2025, 1, 10, 12, 0, 0, 0, time.UTC)
+	tMid := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	tNew := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	addComposer := func(id string, ts time.Time) {
+		mustExec(`INSERT INTO cursorDiskKV VALUES (?, ?)`, "composerData:"+id,
+			[]byte(`{"composerId":"`+id+`","lastUpdatedAt":`+strconv.FormatInt(ts.UnixMilli(), 10)+`}`))
+		mustExec(`INSERT INTO cursorDiskKV VALUES (?, ?)`, "bubbleId:"+id+":b1",
+			[]byte(`{"type":1,"text":"hello `+id+`"}`))
+	}
+	addComposer("comp-old", tOld)
+	addComposer("comp-mid", tMid)
+	addComposer("comp-new", tNew)
+
+	// Keep file mtime newer than all cutoffs.
+	fileMod := tNew.Add(time.Hour)
+	if err := os.Chtimes(vscdb, fileMod, fileMod); err != nil {
+		t.Fatal(err)
+	}
+
+	baseOpts := sessions.DiscoverOptions{Agents: []string{model.AgentCursor}, CursorStorePaths: []string{vscdb}}
+
+	// 1. Initial discovery with cutoff before tMid returns mid and new.
+	o1 := baseOpts
+	o1.Since = tMid.Add(-time.Hour)
+	if ids := discoverIDs(t, o1); len(ids) != 2 || ids[0] != "comp-mid" || ids[1] != "comp-new" {
+		t.Fatalf("o1 ids = %v, want [comp-mid comp-new]", ids)
+	}
+
+	// 2. Advancing Since past tMid filters from cache without missing comp-new.
+	o2 := baseOpts
+	o2.Since = tMid.Add(time.Hour)
+	if ids := discoverIDs(t, o2); len(ids) != 1 || ids[0] != "comp-new" {
+		t.Fatalf("o2 ids = %v, want [comp-new]", ids)
+	}
+
+	// 3. Widening Since earlier than cached cutoff re-reads store and includes comp-old.
+	o3 := baseOpts
+	o3.Since = tOld.Add(-time.Hour)
+	if ids := discoverIDs(t, o3); len(ids) != 3 || ids[0] != "comp-old" || ids[1] != "comp-mid" || ids[2] != "comp-new" {
+		t.Fatalf("o3 ids = %v, want [comp-old comp-mid comp-new]", ids)
+	}
+
+	// 4. Zero Since (no limit) also returns all three.
+	if ids := discoverIDs(t, baseOpts); len(ids) != 3 {
+		t.Fatalf("zero since ids = %v, want 3 composers", ids)
 	}
 }

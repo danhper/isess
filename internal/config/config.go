@@ -52,6 +52,11 @@ func (s SourceConfig) SyncEnabled() bool {
 // 8 KiB cap keeps ~70% of the output text.
 const DefaultMaxToolOutputBytes = 8 * 1024
 
+// DefaultMaxAgeDays is the default lookback window for local session indexing.
+// Sessions older than this are skipped during indexing; already-indexed or
+// synced sessions are never removed.
+const DefaultMaxAgeDays = 365
+
 // IndexConfig controls local session collection and FTS indexing.
 type IndexConfig struct {
 	Agents          []string `toml:"agents,omitempty"`
@@ -62,10 +67,27 @@ type IndexConfig struct {
 	MaxMessageBytes int `toml:"max_message_bytes"`
 	// MaxToolOutputBytes caps each stored tool output (index_tool_output);
 	// max_message_bytes still applies on top. -1 disables this cap.
-	MaxToolOutputBytes int            `toml:"max_tool_output_bytes"`
-	IncludeAgentRuns   bool           `toml:"include_agent_runs"`
-	ExcludePaths       []string       `toml:"exclude_paths,omitempty"`
-	Sources            []SourceConfig `toml:"sources,omitempty"`
+	MaxToolOutputBytes int `toml:"max_tool_output_bytes"`
+	// MaxAgeDays limits local indexing to sessions modified within the last N
+	// days; 0 (or unset) defaults to DefaultMaxAgeDays (365) and -1 disables
+	// the limit. This only affects indexing, never persistence.
+	MaxAgeDays       int            `toml:"max_age_days"`
+	IncludeAgentRuns bool           `toml:"include_agent_runs"`
+	ExcludePaths     []string       `toml:"exclude_paths,omitempty"`
+	Sources          []SourceConfig `toml:"sources,omitempty"`
+}
+
+// Since returns the local indexing cutoff time relative to now, or the zero
+// Time when MaxAgeDays is disabled (< 0).
+func (c IndexConfig) Since(now time.Time) time.Time {
+	days := c.MaxAgeDays
+	if days == 0 {
+		days = DefaultMaxAgeDays
+	}
+	if days < 0 {
+		return time.Time{}
+	}
+	return now.UTC().AddDate(0, 0, -days)
 }
 
 // EncryptionConfig configures optional client-side encryption for synced objects.
@@ -198,6 +220,7 @@ func Default() Config {
 		Index: IndexConfig{
 			MaxMessageBytes:    64 * 1024,
 			MaxToolOutputBytes: DefaultMaxToolOutputBytes,
+			MaxAgeDays:         DefaultMaxAgeDays,
 		},
 		Sync: SyncConfig{
 			CompactThreshold: 25,
@@ -324,6 +347,12 @@ func (c *Config) normalize() {
 		c.Index.MaxToolOutputBytes = DefaultMaxToolOutputBytes
 	case c.Index.MaxToolOutputBytes < 0:
 		c.Index.MaxToolOutputBytes = -1 // model.NoLimit
+	}
+	switch {
+	case c.Index.MaxAgeDays == 0:
+		c.Index.MaxAgeDays = DefaultMaxAgeDays
+	case c.Index.MaxAgeDays < 0:
+		c.Index.MaxAgeDays = -1
 	}
 	c.Index.ExcludePaths = cleanExpandedPaths(c.Index.ExcludePaths)
 	if len(c.Index.Sources) > 0 {
