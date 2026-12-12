@@ -93,7 +93,14 @@ func TestCodexDiscoverAndParseWithZstdAndSubagent(t *testing.T) {
 	rootLines := strings.Join([]string{
 		`{"timestamp":"2026-12-08T10:00:00Z","type":"session_meta","payload":{"id":"thread-root","cwd":"/work/repo","git":{"branch":"main"}}}`,
 		`{"timestamp":"2026-12-08T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4","cwd":"/work/repo"}}`,
-		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"Refactor config"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>...</environment_context>"}]}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Refactor config"}]}}`,
+		`{"timestamp":"2026-12-08T10:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Refactor config"}]}}}`,
+		`{"timestamp":"2026-12-08T10:00:03Z","type":"event_msg","payload":{"type":"user_message","message":"Keep compatibility"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Keep compatibility"}]}}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Keep compatibility"}]}}}`,
 		`{"timestamp":"2026-12-08T10:00:03Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Inspecting config.go"}]}}`,
 		`{"timestamp":"2026-12-08T10:00:04Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"*** Begin Patch\n*** Update File: /work/repo/config.go\n@@\n-old\n+new\n*** End Patch"}}`,
 		`{"timestamp":"2026-12-08T10:00:05Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"Success. Updated 1 file."}}`,
@@ -116,6 +123,7 @@ func TestCodexDiscoverAndParseWithZstdAndSubagent(t *testing.T) {
 
 	childLines := strings.Join([]string{
 		`{"timestamp":"2026-12-08T10:00:09Z","type":"session_meta","payload":{"id":"thread-child","cwd":"/work/repo","source":{"subagent":{"thread_spawn":{"parent_thread_id":"thread-root","depth":1}}}}}`,
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Delegated task"}]}}}`,
 		`{"timestamp":"2026-12-08T10:00:10Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Subagent verified build."}]}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(dayDir, "rollout-2026-12-08T10-00-09-thread-child.jsonl"), []byte(childLines), 0o644); err != nil {
@@ -147,13 +155,20 @@ func TestCodexDiscoverAndParseWithZstdAndSubagent(t *testing.T) {
 		t.Fatalf("FilesTouched = %v", b.Session.FilesTouched)
 	}
 	var sawThinking, sawChild bool
+	var prompts []string
 	for _, m := range b.Messages {
+		if m.Role == "user" {
+			prompts = append(prompts, m.Content)
+		}
 		if m.Thinking == "Inspecting config.go" {
 			sawThinking = true
 		}
 		if m.Content == "Subagent verified build." {
 			sawChild = true
 		}
+	}
+	if strings.Join(prompts, "|") != "Refactor config|Keep compatibility|Keep compatibility" {
+		t.Fatalf("unexpected Codex prompts: %q", prompts)
 	}
 	if !sawThinking || !sawChild {
 		t.Fatalf("sawThinking=%v sawChild=%v msgs=%+v", sawThinking, sawChild, b.Messages)

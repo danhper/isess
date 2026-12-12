@@ -284,6 +284,14 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 	var curModel string
 	var seenUsageRecord bool
 	var lastTotal *codexUsage
+	// Some Codex versions emit both prompt formats. Pair identical copies
+	// within a turn, retaining repeated submissions in either format.
+	type promptKey struct {
+		text      string
+		completed bool
+	}
+	unpaired := make(map[promptKey]int)
+	var inTurn bool
 	toolsByCall := map[string]pendingToolCall{}
 
 	addUsage := func(u codexUsage) {
@@ -386,8 +394,12 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 			var ev struct {
 				Type    string `json:"type"`
 				Message string `json:"message"`
-				CallID  string `json:"call_id"`
-				Info    *struct {
+				Item    *struct {
+					Type    string          `json:"type"`
+					Content json.RawMessage `json:"content"`
+				} `json:"item"`
+				CallID string `json:"call_id"`
+				Info   *struct {
 					TotalTokenUsage codexUsage `json:"total_token_usage"`
 					LastTokenUsage  codexUsage `json:"last_token_usage"`
 				} `json:"info"`
@@ -403,14 +415,40 @@ func parseCodexFile(path string, isRoot bool, sess *model.Session, msgs *[]model
 				return nil
 			}
 			switch ev.Type {
-			case "user_message":
-				if isRoot && strings.TrimSpace(ev.Message) != "" {
-					*msgs = append(*msgs, model.Message{
-						Role:      "user",
-						Content:   ev.Message,
-						Timestamp: ts,
-					})
+			case "task_started":
+				// Legacy prompts can precede task_started.
+				if inTurn {
+					clear(unpaired)
 				}
+				inTurn = true
+			case "task_complete", "turn_aborted":
+				clear(unpaired)
+				inTurn = false
+			case "user_message", "item_completed":
+				if !isRoot {
+					return nil
+				}
+				// response_item messages with the user role also contain
+				// injected instructions. Only explicit prompt events count.
+				completed := ev.Type == "item_completed"
+				prompt := ev.Message
+				if completed {
+					if ev.Item == nil || ev.Item.Type != "UserMessage" {
+						return nil
+					}
+					prompt = decodeCodexContent(ev.Item.Content, "text", "input_text")
+				}
+				prompt = strings.TrimSpace(prompt)
+				if prompt == "" {
+					return nil
+				}
+				other := promptKey{prompt, !completed}
+				if unpaired[other] > 0 {
+					unpaired[other]--
+					return nil
+				}
+				unpaired[promptKey{prompt, completed}]++
+				*msgs = append(*msgs, model.Message{Role: "user", Content: prompt, Timestamp: ts})
 			case "token_count":
 				if !seenUsageRecord && ev.Info != nil {
 					if lastTotal == nil || *lastTotal != ev.Info.TotalTokenUsage {
