@@ -131,6 +131,7 @@ Important rules:
   max_tool_output_bytes = 8192 # per-call cap on stored tool output, -1 = no limit (max_message_bytes still applies)
                              # After enabling either, run ` + "`isess index --full`" + `.
   max_message_bytes  = 65536 # per stored text field; -1 = no limit
+  max_age_days       = 365 # only index local sessions modified within the last N days; -1 = no limit (does not prune persisted sessions)
   include_agent_runs = false
   exclude_paths      = []  # substrings matched against workspace paths
 

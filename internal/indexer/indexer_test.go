@@ -127,3 +127,106 @@ func TestIndexerMultipleAccountsAndSyncControl(t *testing.T) {
 		t.Fatalf("expected 2 dirty sessions after enabling sync on work, got %d", len(dirty))
 	}
 }
+
+func TestIndexerMaxAgeDaysAndPersistence(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	claudeRoot := filepath.Join(tmp, "claude")
+
+	writeAtAge := func(sessionID, prompt string, ageDays int) {
+		t.Helper()
+		p := writeMinimalClaudeTranscript(t, claudeRoot, sessionID, "/work/app", prompt, "ok")
+		mod := time.Now().UTC().AddDate(0, 0, -ageDays)
+		if ageDays == 0 {
+			mod = time.Now().UTC().Add(-10 * time.Second)
+		}
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeAtAge("sess-recent", "recent session within week", 5)
+	writeAtAge("sess-mid", "mid session within year", 100)
+	writeAtAge("sess-ancient", "ancient session beyond year", 400)
+
+	cfg := config.Default()
+	cfg.MachineID = "mach-age-test"
+	cfg.MachineName = "agebox"
+	cfg.DBPath = filepath.Join(tmp, "index.db")
+	cfg.Index.Agents = []string{"claude"}
+	cfg.Index.Sources = []config.SourceConfig{
+		{Agent: "claude", Paths: []string{claudeRoot}},
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Default max_age_days (365) indexes recent and mid, skips ancient (> 365d).
+	rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
+	if err != nil {
+		t.Fatalf("indexer.Run default: %v", err)
+	}
+	if rep.Indexed != 2 || rep.Discovered != 2 {
+		t.Fatalf("default 365d: got discovered=%d indexed=%d, want 2 and 2", rep.Discovered, rep.Indexed)
+	}
+	got, err := st.ListSessions(ctx, store.ListQuery{Limit: 10})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("ListSessions after default run: len=%d err=%v", len(got), err)
+	}
+
+	// 2. Narrower max_age_days (30) only scans recent, and does NOT delete the
+	// already-persisted mid session (even on --full).
+	cfg.Index.MaxAgeDays = 30
+	rep2, err := indexer.Run(ctx, cfg, st, indexer.Options{Full: true})
+	if err != nil {
+		t.Fatalf("indexer.Run 30d full: %v", err)
+	}
+	if rep2.Discovered != 1 {
+		t.Fatalf("30d full: got discovered=%d, want 1", rep2.Discovered)
+	}
+	got, err = st.ListSessions(ctx, store.ListQuery{Limit: 10})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("persisted mid session should remain after tighter max_age_days: len=%d err=%v", len(got), err)
+	}
+
+	// 3. Explicit opts.Since overrides cfg.Index.MaxAgeDays (can look further back).
+	rep3, err := indexer.Run(ctx, cfg, st, indexer.Options{Since: time.Now().UTC().AddDate(0, 0, -500)})
+	if err != nil {
+		t.Fatalf("indexer.Run explicit since: %v", err)
+	}
+	if rep3.Discovered != 3 || rep3.Indexed != 1 {
+		t.Fatalf("explicit 500d since: got discovered=%d indexed=%d, want 3 and 1", rep3.Discovered, rep3.Indexed)
+	}
+	got, err = st.ListSessions(ctx, store.ListQuery{Limit: 10})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("ListSessions after explicit since: len=%d err=%v", len(got), err)
+	}
+
+	// 4. Re-running with default 365d still keeps the persisted ancient session intact.
+	cfg.Index.MaxAgeDays = config.DefaultMaxAgeDays
+	if _, err := indexer.Run(ctx, cfg, st, indexer.Options{}); err != nil {
+		t.Fatalf("indexer.Run 365d after backfill: %v", err)
+	}
+	hits, err := st.Search(ctx, store.SearchQuery{Query: "ancient session beyond year"})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("persisted ancient session must remain searchable: hits=%d err=%v", len(hits), err)
+	}
+
+	// 5. max_age_days = -1 disables the limit completely.
+	stAll, err := store.Open(filepath.Join(tmp, "index-all.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stAll.Close()
+	cfg.Index.MaxAgeDays = -1
+	repAll, err := indexer.Run(ctx, cfg, stAll, indexer.Options{})
+	if err != nil {
+		t.Fatalf("indexer.Run unlimited: %v", err)
+	}
+	if repAll.Discovered != 3 || repAll.Indexed != 3 {
+		t.Fatalf("max_age_days=-1: got discovered=%d indexed=%d, want 3 and 3", repAll.Discovered, repAll.Indexed)
+	}
+}

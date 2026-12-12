@@ -109,10 +109,14 @@ func discoverCursor(storePaths, projectsDirs []string, since time.Time) ([]Disco
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if !since.IsZero() && info.ModTime().UTC().Before(since) {
+		storeMod := info.ModTime().UTC()
+		if wi, err := os.Stat(sp + "-wal"); err == nil && wi.ModTime().UTC().After(storeMod) {
+			storeMod = wi.ModTime().UTC()
+		}
+		if !since.IsZero() && storeMod.Before(since) {
 			continue
 		}
-		cs, err := cachedCursorStore(sp, info, since, seenIDs)
+		cs, err := cachedCursorStore(sp, info, storeMod, since, seenIDs)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("discover %s: %v", sp, err))
 			continue
@@ -144,40 +148,45 @@ var cursorStoreCache = struct {
 }{m: map[string]cursorStoreEntry{}}
 
 type cursorStoreEntry struct {
-	key string
-	out []Discovered
+	key   string
+	since time.Time
+	out   []Discovered
 }
 
-func cursorStoreKey(storePath string, info os.FileInfo, since time.Time) string {
-	key := fmt.Sprintf("%d:%d:%d", info.Size(), info.ModTime().UnixNano(), since.UnixNano())
+func cursorStoreKey(storePath string, info os.FileInfo) string {
+	key := fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano())
 	if wi, err := os.Stat(storePath + "-wal"); err == nil {
 		key += fmt.Sprintf(":%d:%d", wi.Size(), wi.ModTime().UnixNano())
 	}
 	return key
 }
 
-func cachedCursorStore(storePath string, info os.FileInfo, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {
-	key := cursorStoreKey(storePath, info, since)
+func cachedCursorStore(storePath string, info os.FileInfo, storeMod, since time.Time, seenIDs map[string]bool) ([]Discovered, error) {
+	since = since.UTC()
+	key := cursorStoreKey(storePath, info)
 	cursorStoreCache.Lock()
 	e, ok := cursorStoreCache.m[storePath]
 	cursorStoreCache.Unlock()
-	if !ok || e.key != key {
+	if !ok || e.key != key || e.since.After(since) {
 		// Discover with a private seen set so the cached result is complete;
 		// the caller's seenIDs is applied below.
-		all, err := discoverCursorStore(storePath, info.ModTime().UTC(), since, map[string]bool{})
+		all, err := discoverCursorStore(storePath, storeMod, since, map[string]bool{})
 		if err != nil {
 			return nil, err
 		}
 		// Only cache when the store didn't change while we read it.
-		if ni, err := os.Stat(storePath); err == nil && cursorStoreKey(storePath, ni, since) == key {
+		if ni, err := os.Stat(storePath); err == nil && cursorStoreKey(storePath, ni) == key {
 			cursorStoreCache.Lock()
-			cursorStoreCache.m[storePath] = cursorStoreEntry{key: key, out: all}
+			cursorStoreCache.m[storePath] = cursorStoreEntry{key: key, since: since, out: all}
 			cursorStoreCache.Unlock()
 		}
 		e.out = all
 	}
 	out := make([]Discovered, 0, len(e.out))
 	for _, d := range e.out {
+		if !since.IsZero() && d.ModifiedAt.Before(since) {
+			continue
+		}
 		if seenIDs[d.SessionID] {
 			continue
 		}

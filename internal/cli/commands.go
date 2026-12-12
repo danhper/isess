@@ -83,7 +83,7 @@ func newIndexCmd(flags *appFlags) *cobra.Command {
 	cmd.Flags().StringSliceVar(&agents, "agent", nil, "limit to specific agents (claude, codex, cursor, antigravity)")
 	cmd.Flags().StringSliceVar(&accounts, "account", nil, "limit to specific named accounts (e.g. work, personal)")
 	cmd.Flags().BoolVar(&full, "full", false, "ignore ingest cursors and re-index all sessions")
-	cmd.Flags().StringVar(&sinceStr, "since", "", "only index sessions modified since (e.g. 7d, 24h, 2026-12-01)")
+	cmd.Flags().StringVar(&sinceStr, "since", "", "only index sessions modified since (e.g. 7d, 24h, 2026-12-01; overrides index.max_age_days)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON report")
 	return cmd
 }

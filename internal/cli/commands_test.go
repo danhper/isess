@@ -1008,3 +1008,67 @@ func TestSearchSessionSortFileBranchAndSQLCLI(t *testing.T) {
 		t.Fatalf("expected negative --max-rows to fail")
 	}
 }
+
+func TestIndexCommandMaxAgeDaysAndSinceOverride(t *testing.T) {
+	tmp := t.TempDir()
+	claudeRoot := filepath.Join(tmp, "claude")
+	projDir := filepath.Join(claudeRoot, "projects", "-tmp-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeSession := func(id, prompt string, ageDays int) {
+		t.Helper()
+		p := filepath.Join(projDir, id+".jsonl")
+		content := `{"type":"user","uuid":"u1","sessionId":"` + id + `","cwd":"/tmp/repo","timestamp":"2026-12-08T10:00:00Z","message":{"role":"user","content":"` + prompt + `"}}` + "\n"
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		mod := time.Now().UTC().AddDate(0, 0, -ageDays)
+		if err := os.Chtimes(p, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSession("sess-new", "fresh session", 2)
+	writeSession("sess-old", "older session", 60)
+
+	cfgPath := filepath.Join(tmp, "config.toml")
+	dbPath := filepath.Join(tmp, "index.db")
+	cfg := config.Default()
+	cfg.DBPath = dbPath
+	cfg.Index.MaxAgeDays = 30
+	cfg.Index.Sources = []config.SourceConfig{
+		{Agent: "claude", Paths: []string{claudeRoot}},
+	}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	runIndex := func(extra ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(append([]string{"--config", cfgPath, "index"}, extra...))
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// Respects max_age_days = 30 from config.toml.
+	out, err := runIndex()
+	if err != nil {
+		t.Fatalf("index: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Indexed 1 sessions (discovered=1") {
+		t.Fatalf("expected 1 session indexed under max_age_days=30, got:\n%s", out)
+	}
+
+	// Explicit --since 90d overrides max_age_days = 30 and picks up sess-old.
+	out, err = runIndex("--since", "90d")
+	if err != nil {
+		t.Fatalf("index --since 90d: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Indexed 1 sessions (discovered=2") {
+		t.Fatalf("expected 1 additional session indexed with --since 90d, got:\n%s", out)
+	}
+}

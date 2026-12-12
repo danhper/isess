@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestDefaultConfigPath(t *testing.T) {
@@ -104,5 +105,57 @@ func TestLoadByteCaps(t *testing.T) {
 			t.Errorf("Load(%q): max_message_bytes=%d max_tool_output_bytes=%d, want %d and %d",
 				tc.toml, cfg.Index.MaxMessageBytes, cfg.Index.MaxToolOutputBytes, tc.wantMsg, tc.wantOut)
 		}
+	}
+}
+
+func TestLoadMaxAgeDays(t *testing.T) {
+	if got := Default().Index.MaxAgeDays; got != DefaultMaxAgeDays {
+		t.Fatalf("Default().Index.MaxAgeDays = %d, want %d", got, DefaultMaxAgeDays)
+	}
+
+	now := time.Date(2026, 12, 12, 15, 30, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		toml      string
+		wantDays  int
+		wantSince time.Time
+	}{
+		{"", DefaultMaxAgeDays, now.AddDate(0, 0, -DefaultMaxAgeDays)},
+		{"max_age_days = 0", DefaultMaxAgeDays, now.AddDate(0, 0, -DefaultMaxAgeDays)},
+		{"max_age_days = 30", 30, now.AddDate(0, 0, -30)},
+		{"max_age_days = -1", -1, time.Time{}},
+		{"max_age_days = -10", -1, time.Time{}},
+	} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("[index]\n"+tc.toml+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", tc.toml, err)
+		}
+		if cfg.Index.MaxAgeDays != tc.wantDays {
+			t.Errorf("Load(%q): max_age_days=%d, want %d", tc.toml, cfg.Index.MaxAgeDays, tc.wantDays)
+		}
+		if got := cfg.Index.Since(now); !got.Equal(tc.wantSince) {
+			t.Errorf("Load(%q): Index.Since()=%v, want %v", tc.toml, got, tc.wantSince)
+		}
+
+		// Save + Load round-trip preserves normalized max_age_days.
+		savedPath := filepath.Join(t.TempDir(), "saved.toml")
+		if err := Save(savedPath, cfg); err != nil {
+			t.Fatalf("Save(%q): %v", tc.toml, err)
+		}
+		reloaded, err := Load(savedPath)
+		if err != nil {
+			t.Fatalf("reload(%q): %v", tc.toml, err)
+		}
+		if reloaded.Index.MaxAgeDays != tc.wantDays {
+			t.Errorf("Save/Load(%q): max_age_days=%d, want %d", tc.toml, reloaded.Index.MaxAgeDays, tc.wantDays)
+		}
+	}
+
+	// Zero-value IndexConfig falls back to DefaultMaxAgeDays.
+	if got, want := (IndexConfig{}).Since(now), now.AddDate(0, 0, -DefaultMaxAgeDays); !got.Equal(want) {
+		t.Errorf("zero IndexConfig.Since()=%v, want %v", got, want)
 	}
 }

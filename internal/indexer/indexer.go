@@ -19,10 +19,10 @@ import (
 
 // Options controls a single indexing pass.
 type Options struct {
-	Agents   []string // optional override filter (e.g. ["claude", "agy"])
-	Accounts []string // optional account filter (e.g. ["personal"])
-	Full     bool     // ignore ingest_cursors and re-index all discovered sessions
-	Since    time.Time
+	Agents   []string  // optional override filter (e.g. ["claude", "agy"])
+	Accounts []string  // optional account filter (e.g. ["personal"])
+	Full     bool      // ignore ingest_cursors and re-index all discovered sessions
+	Since    time.Time // optional override for cfg.Index.MaxAgeDays
 }
 
 // Report summarizes an indexing run.
@@ -97,6 +97,11 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 		}
 	}
 
+	since := opts.Since
+	if since.IsZero() {
+		since = cfg.Index.Since(start)
+	}
+
 	seenSessions := make(map[string]bool)
 
 	for _, src := range activeSources {
@@ -106,7 +111,7 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 
 		discOpts := sessions.DiscoverOptions{
 			Agents:             []string{src.Agent},
-			Since:              opts.Since,
+			Since:              since,
 			ClaudeProjectsDirs: src.ClaudeProjectsDirs,
 			CodexHomeDirs:      src.CodexHomeDirs,
 			CursorStorePaths:   src.CursorStorePaths,
