@@ -178,32 +178,25 @@ func (s ResolvedSource) DetectedPaths() []string {
 	return dedupePaths(paths)
 }
 
-// WatchDirs returns existing directories that the daemon should watch with
-// fsnotify for this source.
+// WatchDirs returns the roots the daemon should watch for this source.
 func (s ResolvedSource) WatchDirs() []string {
 	var dirs []string
-	addDirOrParent := func(p, fallback string) {
-		if p != "" {
-			if info, err := os.Stat(p); err == nil && info.IsDir() {
-				dirs = append(dirs, p)
-				return
-			}
-		}
-		if fallback != "" {
-			if info, err := os.Stat(fallback); err == nil && info.IsDir() {
-				dirs = append(dirs, fallback)
-			}
+	// The watcher can follow a missing sessions directory as it appears.
+	// Avoid recursively scanning the entire agent home in the meantime.
+	addSessionDir := func(p string) {
+		if info, err := os.Stat(filepath.Dir(p)); err == nil && info.IsDir() {
+			dirs = append(dirs, p)
 		}
 	}
 
 	switch s.Agent {
 	case model.AgentClaudeCode:
 		for _, p := range s.ClaudeProjectsDirs {
-			addDirOrParent(p, filepath.Dir(p))
+			addSessionDir(p)
 		}
 	case model.AgentCodex:
 		for _, h := range s.CodexHomeDirs {
-			addDirOrParent(filepath.Join(h, "sessions"), h)
+			addSessionDir(filepath.Join(h, "sessions"))
 		}
 	case model.AgentCursor:
 		for _, p := range s.CursorStorePaths {
@@ -216,7 +209,7 @@ func (s ResolvedSource) WatchDirs() []string {
 			}
 		}
 		for _, p := range s.CursorProjectsDirs {
-			addDirOrParent(p, filepath.Dir(p))
+			addSessionDir(p)
 		}
 	case model.AgentAntigravity:
 		roots := append([]string(nil), s.AntigravityRoots...)

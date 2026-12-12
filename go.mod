@@ -6,7 +6,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/baum-ai/agentsessions v0.3.0
 	github.com/ergochat/readline v0.1.3
-	github.com/fsnotify/fsnotify v1.10.1
+	github.com/ironpark/fswatch v0.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/spf13/cobra v1.10.2
@@ -19,6 +19,7 @@ require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

@@ -7,9 +7,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,7 +20,7 @@ import (
 	"github.com/danhper/isess/internal/model"
 	"github.com/danhper/isess/internal/store"
 	isync "github.com/danhper/isess/internal/sync"
-	"github.com/fsnotify/fsnotify"
+	"github.com/ironpark/fswatch"
 )
 
 // FileLock holds an advisory exclusive flock on a lockfile.
@@ -76,8 +78,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	}
 	defer st.Close()
 
+	logger := log.New(logOut, "", 0)
 	logf := func(format string, args ...any) {
-		fmt.Fprintf(logOut, "%s [isess] "+format+"\n", append([]any{time.Now().Format(time.RFC3339)}, args...)...)
+		logger.Printf("%s [isess] "+format, append([]any{time.Now().Format(time.RFC3339)}, args...)...)
 	}
 
 	if err := enableDatalessMaterialization(); err != nil {
@@ -85,20 +88,6 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	}
 
 	profiling := startPprof(logf) != ""
-
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return fmt.Errorf("creating fsnotify watcher: %w", err)
-	}
-	defer watcher.Close()
-
-	watched := watchDirectories(cfg)
-	watchCount := 0
-	for _, dir := range watched {
-		if err := addWatchTree(watcher, dir, watchMaxDepth); err == nil {
-			watchCount++
-		}
-	}
 
 	syncEnabled := strings.TrimSpace(cfg.Sync.Backend) != ""
 	syncRoot := ""
@@ -110,6 +99,14 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	syncInterval := cmp.Or(cfg.SyncInterval(), 180*time.Second)
 	debounce := cmp.Or(cfg.DebounceDuration(), 5*time.Second)
 	retryCooldown := min(30*time.Second, syncInterval)
+
+	watcher := newWatcher(watchDirectories(cfg), debounce, sweepInterval, logf)
+	changes := make(chan fswatch.Batch)
+	ready := watcher.Ready()
+	var wg sync.WaitGroup
+	wg.Go(func() { watcher.Run(ctx, changes) })
+	defer wg.Wait()
+	<-ready
 
 	var syncEng *isync.Engine
 	var lastSyncInitErr string
@@ -138,9 +135,6 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			return nil
 		}
 		syncEng = eng
-		if syncRoot != "" {
-			_ = addWatchTree(watcher, syncRoot, 3)
-		}
 		if lastSyncInitErr != "" {
 			logf("sync engine initialized; resuming sync")
 			lastSyncInitErr = ""
@@ -218,8 +212,9 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 	if encLabel == "" {
 		encLabel = "none"
 	}
-	logf("daemon started (machine=%s db=%s watched_roots=%d sync=%s encryption=%s)",
-		cfg.MachineName, cfg.DBPath, watchCount, cfg.Sync.Backend, encLabel)
+	stats := watcher.Stats()
+	logf("daemon started (machine=%s db=%s watched_roots=%d watcher=%s sync=%s encryption=%s)",
+		cfg.MachineName, cfg.DBPath, stats.Roots, stats.Mode, cfg.Sync.Backend, encLabel)
 
 	// Initial catch-up pass on startup.
 	runIndex()
@@ -262,33 +257,14 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 			logf("daemon stopping")
 			return nil
 
-		case ev, ok := <-watcher.Events:
-			if !ok {
-				return nil
+		case batch := <-changes:
+			index, pull := watchActions(batch, syncRoot)
+			if index {
+				scheduleIndex()
 			}
-			// If a new directory appeared (e.g. ~/.codex/sessions/2026/12/10 or a
-			// new Orca agy-sessions/<hash> root), watch it and anything already
-			// created beneath it, since nested dirs may exist before we see the event.
-			if ev.Op&fsnotify.Create != 0 {
-				if !shouldSkipWatchDir(filepath.Base(ev.Name)) {
-					if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
-						_ = addWatchTree(watcher, ev.Name, watchMaxDepth)
-					}
-				}
+			if pull {
+				schedulePull()
 			}
-			if syncRoot != "" && strings.HasPrefix(filepath.Clean(ev.Name), syncRoot) {
-				if strings.HasSuffix(ev.Name, ".jsonl.gz") || strings.HasSuffix(ev.Name, ".jsonl.gz.age") {
-					schedulePull()
-				}
-				continue
-			}
-			scheduleIndex()
-
-		case werr, ok := <-watcher.Errors:
-			if !ok {
-				return nil
-			}
-			logf("watcher error: %v", werr)
 
 		case <-indexC:
 			indexC = nil
@@ -310,22 +286,6 @@ func Run(ctx context.Context, cfg config.Config, logOut io.Writer) error {
 }
 
 func watchDirectories(cfg config.Config) []string {
-	var dirs []string
-	seen := make(map[string]bool)
-	addIfDir := func(p string) {
-		if p == "" {
-			return
-		}
-		c := filepath.Clean(p)
-		if seen[c] {
-			return
-		}
-		if info, err := os.Stat(c); err == nil && info.IsDir() {
-			seen[c] = true
-			dirs = append(dirs, c)
-		}
-	}
-
 	var wantAgents map[string]bool
 	if len(cfg.Index.Agents) > 0 {
 		wantAgents = make(map[string]bool, len(cfg.Index.Agents))
@@ -336,27 +296,24 @@ func watchDirectories(cfg config.Config) []string {
 		}
 	}
 
+	var dirs []string
 	if sources, err := config.ResolveSources(cfg); err == nil {
 		for _, src := range sources {
 			if len(wantAgents) > 0 && !wantAgents[src.Agent] {
 				continue
 			}
-			for _, d := range src.WatchDirs() {
-				addIfDir(d)
-			}
+			dirs = append(dirs, src.WatchDirs()...)
 		}
 	}
 
 	if cfg.Sync.Backend == "folder" && cfg.Sync.FolderPath != "" {
-		addIfDir(cfg.Sync.FolderPath)
-		addIfDir(filepath.Join(cfg.Sync.FolderPath, "v1", "machines"))
+		// The watcher also handles a sync root created later by the engine.
+		dirs = append(dirs, filepath.Clean(cfg.Sync.FolderPath))
 	}
 	return dirs
 }
 
-// watchMaxDepth is deep enough to reach Antigravity's
-// <container>/<hash>/brain/<convID>/.system_generated/logs even when nested
-// directories are created before fsnotify delivers the parent create event.
+// Reach <container>/<hash>/brain/<convID>/.system_generated/logs.
 const watchMaxDepth = 5
 
 func shouldSkipWatchDir(name string) bool {
@@ -369,23 +326,50 @@ func shouldSkipWatchDir(name string) bool {
 	}
 }
 
-func addWatchTree(w *fsnotify.Watcher, root string, maxDepth int) error {
-	baseDepth := strings.Count(filepath.Clean(root), string(filepath.Separator))
-	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		depth := strings.Count(filepath.Clean(p), string(filepath.Separator)) - baseDepth
-		if depth > 0 && shouldSkipWatchDir(d.Name()) {
-			return filepath.SkipDir
-		}
-		if depth > maxDepth {
-			return filepath.SkipDir
-		}
-		_ = w.Add(p)
-		return nil
+// Use recursive FSEvents on macOS. A kqueue directory watch also holds an
+// open descriptor for every entry, including files we never index.
+func newWatcher(dirs []string, poll, sweep time.Duration, logf func(string, ...any)) *fswatch.Watcher {
+	roots := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		roots[dir] = true
+	}
+	w := fswatch.New(fswatch.Options{
+		Recursive: true,
+		Ignore: fswatch.IgnoreFunc(func(path string, isDir bool) bool {
+			if !isDir {
+				return false
+			}
+			if shouldSkipWatchDir(filepath.Base(path)) {
+				return true
+			}
+			// Apply the same limit at startup and when new subtrees appear.
+			for range watchMaxDepth {
+				path = filepath.Dir(path)
+				if roots[path] {
+					return false
+				}
+			}
+			return true
+		}),
+		Poll:  poll,
+		Sweep: sweep,
+		Logf:  logf,
 	})
+	w.Add(dirs...)
+	return w
+}
+
+func watchActions(batch fswatch.Batch, syncRoot string) (index, pull bool) {
+	if syncRoot == "" {
+		return len(batch.Changes) > 0, false
+	}
+	for _, ev := range batch.Changes {
+		rel, err := filepath.Rel(syncRoot, ev.Path)
+		if err != nil || !filepath.IsLocal(rel) {
+			index = true
+		} else if strings.HasSuffix(rel, ".jsonl.gz") || strings.HasSuffix(rel, ".jsonl.gz.age") {
+			pull = true
+		}
+	}
+	return index, pull
 }
