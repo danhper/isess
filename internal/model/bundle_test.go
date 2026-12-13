@@ -150,3 +150,86 @@ func TestFinalizeBundleNoLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestFinalizeBundleUpdatedAtIsLastMessage(t *testing.T) {
+	first := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC).UnixMilli()
+	last := first + 60_000
+	// The collector seeds UpdatedAt with the source mtime, which a metadata
+	// record appended weeks later bumped past the last message.
+	mtime := time.Date(2026, 9, 28, 8, 0, 0, 0, time.UTC).UnixMilli()
+	raw := []model.Message{
+		{Role: "user", Content: "hi", Timestamp: first},
+		{Role: "assistant", Content: "hello", Timestamp: last},
+	}
+	b := model.FinalizeBundle(&model.Session{Agent: "claude_code", NativeID: "s", UpdatedAt: mtime}, raw, model.FinalizeOptions{})
+	if b.Session.UpdatedAt != last || b.Session.StartedAt != first {
+		t.Fatalf("UpdatedAt=%d StartedAt=%d, want %d %d", b.Session.UpdatedAt, b.Session.StartedAt, last, first)
+	}
+
+	// A seed older than the last message is raised to it.
+	b = model.FinalizeBundle(&model.Session{Agent: "claude_code", NativeID: "s", UpdatedAt: first - 1}, raw, model.FinalizeOptions{})
+	if b.Session.UpdatedAt != last {
+		t.Fatalf("UpdatedAt=%d, want %d", b.Session.UpdatedAt, last)
+	}
+
+	// Without message timestamps the seed is the only signal and is kept.
+	untimed := []model.Message{{Role: "user", Content: "hi"}}
+	b = model.FinalizeBundle(&model.Session{Agent: "cursor", NativeID: "s", UpdatedAt: mtime}, untimed, model.FinalizeOptions{})
+	if b.Session.UpdatedAt != mtime || b.Session.StartedAt != mtime {
+		t.Fatalf("untimed: UpdatedAt=%d StartedAt=%d, want %d", b.Session.UpdatedAt, b.Session.StartedAt, mtime)
+	}
+}
+
+func TestSessionVersionNewerThan(t *testing.T) {
+	const day = int64(24 * time.Hour / time.Millisecond)
+	last := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC).UnixMilli()
+	for _, tc := range []struct {
+		name  string
+		newer model.SessionVersion
+		older model.SessionVersion
+	}{
+		{
+			name:  "later last message wins",
+			newer: model.SessionVersion{LastMessageAt: last + 1, UpdatedAt: last + 1, MessageCount: 5, ContentHash: "a"},
+			older: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 5, ContentHash: "b"},
+		},
+		{
+			// An mtime-inflated copy from an older isess must not beat a corrected
+			// copy that has more messages but a lower UpdatedAt.
+			name:  "corrected copy with new messages beats mtime-inflated copy",
+			newer: model.SessionVersion{LastMessageAt: last + 1000, UpdatedAt: last + 1000, MessageCount: 6, ContentHash: "a"},
+			older: model.SessionVersion{LastMessageAt: last, UpdatedAt: last + 20*day, MessageCount: 5, ContentHash: "b"},
+		},
+		{
+			name:  "same activity: more messages wins",
+			newer: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 6, ContentHash: "a"},
+			older: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 5, ContentHash: "b"},
+		},
+		{
+			name:  "same messages: corrected UpdatedAt replaces inflated one",
+			newer: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 5, ContentHash: "a"},
+			older: model.SessionVersion{LastMessageAt: last, UpdatedAt: last + 20*day, MessageCount: 5, ContentHash: "b"},
+		},
+		{
+			name:  "untimed messages fall back to UpdatedAt",
+			newer: model.SessionVersion{UpdatedAt: last + 1, MessageCount: 4, ContentHash: "a"},
+			older: model.SessionVersion{UpdatedAt: last, MessageCount: 5, ContentHash: "b"},
+		},
+		{
+			name:  "full tie is broken by hash",
+			newer: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 5, ContentHash: "b"},
+			older: model.SessionVersion{LastMessageAt: last, UpdatedAt: last, MessageCount: 5, ContentHash: "a"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Both directions must agree so machines converge whatever the
+			// order in which copies are applied.
+			if !tc.newer.NewerThan(tc.older) {
+				t.Fatalf("newer.NewerThan(older) = false")
+			}
+			if tc.older.NewerThan(tc.newer) {
+				t.Fatalf("older.NewerThan(newer) = true")
+			}
+		})
+	}
+}

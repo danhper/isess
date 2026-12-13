@@ -210,6 +210,7 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 	// Sanitize messages, assign sequential Seq, and track timestamp bounds & title.
 	var messages []Message
 	var firstUserPrompt string
+	var lastMessageAt int64
 	seq := 0
 	for _, m := range rawMsgs {
 		m.Content = sanitizeText(m.Content, maxBytes)
@@ -237,11 +238,17 @@ func FinalizeBundle(sess *Session, rawMsgs []Message, opts FinalizeOptions) *Ses
 			if s.StartedAt == 0 || m.Timestamp < s.StartedAt {
 				s.StartedAt = m.Timestamp
 			}
-			if m.Timestamp > s.UpdatedAt {
-				s.UpdatedAt = m.Timestamp
-			}
+			lastMessageAt = max(lastMessageAt, m.Timestamp)
 		}
 		messages = append(messages, m)
+	}
+	// UpdatedAt is the session's last activity. Collectors seed it from the
+	// source file mtime or the agent's own "last updated" metadata, but those
+	// get bumped by things that are not activity (metadata records appended on
+	// exit/resume, re-saves, copies, merely opening a chat), so they are only a
+	// fallback for sessions whose messages carry no timestamps.
+	if lastMessageAt > 0 {
+		s.UpdatedAt = lastMessageAt
 	}
 	if s.StartedAt == 0 {
 		s.StartedAt = s.UpdatedAt
@@ -279,6 +286,62 @@ func ComputeHash(b *SessionBundle) string {
 	})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// SessionVersion holds the fields used to decide which of two copies of the
+// same session is newer when copies arrive from sync in arbitrary order.
+type SessionVersion struct {
+	// LastMessageAt is the newest message timestamp (0 if no message has one).
+	LastMessageAt int64
+	UpdatedAt     int64
+	MessageCount  int
+	ContentHash   string
+}
+
+// BundleVersion returns the SessionVersion of a bundle.
+func BundleVersion(b *SessionBundle) SessionVersion {
+	v := SessionVersion{
+		UpdatedAt:    b.Session.UpdatedAt,
+		MessageCount: len(b.Messages),
+		ContentHash:  b.Session.ContentHash,
+	}
+	for _, m := range b.Messages {
+		v.LastMessageAt = max(v.LastMessageAt, m.Timestamp)
+	}
+	return v
+}
+
+// activity is the session's last activity, derived the way FinalizeBundle
+// derives UpdatedAt today. Older isess versions let a source-file mtime bump
+// raise UpdatedAt past the last message, so the stored UpdatedAt alone is not
+// trusted when messages carry timestamps.
+func (v SessionVersion) activity() int64 {
+	if v.LastMessageAt > 0 {
+		return v.LastMessageAt
+	}
+	return v.UpdatedAt
+}
+
+// NewerThan reports whether v should replace cur. It is a strict total order
+// (given distinct hashes), so every machine converges on the same copy no
+// matter in which order copies are applied:
+//  1. later last activity wins;
+//  2. then more messages wins;
+//  3. then the lower stored UpdatedAt wins: with equal activity, a higher
+//     UpdatedAt can only come from an mtime-inflated copy written by an older
+//     isess, and the corrected copy must replace it;
+//  4. then the content hash breaks the tie deterministically.
+func (v SessionVersion) NewerThan(cur SessionVersion) bool {
+	if a, b := v.activity(), cur.activity(); a != b {
+		return a > b
+	}
+	if v.MessageCount != cur.MessageCount {
+		return v.MessageCount > cur.MessageCount
+	}
+	if v.UpdatedAt != cur.UpdatedAt {
+		return v.UpdatedAt < cur.UpdatedAt
+	}
+	return v.ContentHash > cur.ContentHash
 }
 
 // SummarizeToolCall formats a compact single-line summary for a tool call and optional result.

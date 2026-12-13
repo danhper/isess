@@ -208,6 +208,9 @@ func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool
 		// Reparse unchanged rollouts that previously skipped UserMessage items.
 		h.Write([]byte("codex:v2;"))
 	}
+	// Reparse every session once so updated_at is recomputed from message
+	// timestamps instead of the (possibly bumped) source mtime.
+	h.Write([]byte("updated-at:v1;"))
 	fmt.Fprintf(h, "meta:%s:%t;", account, syncEnabled)
 	now := time.Now()
 	for _, f := range ds.Files {

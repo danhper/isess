@@ -381,13 +381,7 @@ func bundleMonth(b *model.SessionBundle) string {
 }
 
 func isBundleNewer(in, cur *model.SessionBundle) bool {
-	if in.Session.UpdatedAt != cur.Session.UpdatedAt {
-		return in.Session.UpdatedAt > cur.Session.UpdatedAt
-	}
-	if len(in.Messages) != len(cur.Messages) {
-		return len(in.Messages) > len(cur.Messages)
-	}
-	return in.Session.ContentHash > cur.Session.ContentHash
+	return model.BundleVersion(in).NewerThan(model.BundleVersion(cur))
 }
 
 func encodeBundlesGzip(bundles []*model.SessionBundle) ([]byte, error) {
