@@ -13,12 +13,12 @@ Your data stays yours: no server, no account, no telemetry. Sessions only go whe
 
 In a test, fresh agents answered 8 questions about past sessions, once with `isess` and once by grepping the raw session files (Claude Code, Codex, Cursor, Antigravity). Every answer came from the middle or end of a session.
 
-| | Correct | Tool calls (median) | Time (median) |
-|---|---|---|---|
-| `isess` | 8/8 | 3 | 13s |
-| grep | 8/8 | 10 | 37s |
+| | Correct | Tool calls (median) | Time (median) | Time (max) |
+|---|---|---|---|---|
+| `isess` | 8/8 | 3 | 13s | 25s |
+| grep | 8/8 | 10 | 37s | 5m |
 
-The worst grep run took 47 tool calls and 5 minutes. The agent had already deleted that session's transcript from disk, but `isess` still had it indexed.
+The 5-minute grep run took 47 tool calls: the agent had already deleted that session's transcript from disk, but `isess` still had it indexed.
 
 ## Setup with a Coding Agent
 
