@@ -212,6 +212,7 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 	var roles []string
 	var sessionID, sortOrder string
 	var refresh bool
+	var contextN int
 
 	cmd := &cobra.Command{
 		Use:   "search <query>",
@@ -259,6 +260,19 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if contextN < 0 {
+				return fmt.Errorf("--context must be non-negative")
+			}
+			if contextN > 0 {
+				for i := range hits {
+					h := &hits[i]
+					msgs, err := st.GetMessageRange(cmd.Context(), h.Session.ID, h.MatchSeq-contextN, h.MatchSeq+contextN)
+					if err != nil {
+						return err
+					}
+					h.Context = msgs
+				}
+			}
 
 			out := cmd.OutOrStdout()
 			if f.asJSON {
@@ -283,8 +297,22 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				} else {
 					fmt.Fprintln(out, "No matching sessions.")
 				}
+				hints, err := st.FilterHints(cmd.Context(), resolvedRepo, f.machine)
+				if err != nil {
+					return err
+				}
+				for _, h := range hints {
+					fmt.Fprintln(out, h)
+				}
+				if len(hints) == 0 {
+					fmt.Fprintln(out, "Try fewer or different terms, a prefix such as deploy*, or widen the filters.")
+				}
 				return nil
 			}
+			if hits[0].MatchMode == store.MatchAnyTerm {
+				fmt.Fprintln(out, "Note: nothing contains every term; showing matches for any term (prefix match).")
+			}
+			printed := map[string]bool{}
 			if strings.TrimSpace(sessionID) != "" {
 				s := hits[0].Session
 				title := nonEmpty(s.Title, "(untitled)")
@@ -300,23 +328,29 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 				for _, h := range hits {
 					snip := sanitizeFZF(h.Snippet)
 					fmt.Fprintf(out, "    #%d %s: %s\n", h.MatchSeq, h.MatchRole, snip)
+					printSearchContext(out, h, printed)
 				}
 				return nil
 			}
 			for _, h := range hits {
 				title := nonEmpty(h.Session.Title, "(untitled)")
 				repoLabel := nonEmpty(h.Session.RepoName, h.Session.WorkspacePath)
-				fmt.Fprintf(out, "[%s] %s  %s  (%s)  %s  [%d hits]\n",
+				hitsLabel := fmt.Sprintf("%d hits", h.HitCount)
+				if h.MatchMode == store.MatchSession {
+					hitsLabel += ", terms spread across messages"
+				}
+				fmt.Fprintf(out, "[%s] %s  %s  (%s)  %s  [%s]\n",
 					formatAgentLabel(h.Session.Agent, h.Session.Account),
 					shortID(h.Session.ID),
 					formatTimestamp(h.Session.UpdatedAt),
 					repoLabel,
 					title,
-					h.HitCount,
+					hitsLabel,
 				)
 				if snip := sanitizeFZF(h.Snippet); snip != "" {
-					fmt.Fprintf(out, "    %s: %s\n", h.MatchRole, snip)
+					fmt.Fprintf(out, "    #%d %s: %s\n", h.MatchSeq, h.MatchRole, snip)
 				}
+				printSearchContext(out, h, printed)
 			}
 			return nil
 		},
@@ -324,7 +358,8 @@ func newSearchCmd(flags *appFlags) *cobra.Command {
 	f.bind(cmd, 25, "maximum results to return")
 	cmd.Flags().StringSliceVar(&roles, "role", nil, "filter matching message roles (user, assistant, tool, system)")
 	cmd.Flags().StringVar(&sessionID, "session", "", "search within one session (ID or unique prefix) and list all matching messages")
-	cmd.Flags().StringVar(&sortOrder, "sort", store.SortRelevance, "sort order: relevance (BM25) or recent")
+	cmd.Flags().StringVar(&sortOrder, "sort", store.SortRelevance, "sort order: relevance (BM25), recent, or seq (chronological, with --session)")
+	cmd.Flags().IntVarP(&contextN, "context", "C", 0, "also print N messages before and after each match (tool calls included)")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "run a quick incremental index before searching")
 	return cmd
 }
@@ -392,6 +427,13 @@ func newListCmd(flags *appFlags) *cobra.Command {
 			if len(sessions) == 0 {
 				if f.agent != "" || f.account != "" || resolvedRepo != "" || f.workspace != "" || f.machine != "" || f.file != "" || f.branch != "" || !since.IsZero() || !until.IsZero() {
 					fmt.Fprintln(out, "No matching sessions.")
+					hints, err := st.FilterHints(cmd.Context(), resolvedRepo, f.machine)
+					if err != nil {
+						return err
+					}
+					for _, h := range hints {
+						fmt.Fprintln(out, h)
+					}
 				} else {
 					fmt.Fprintln(out, "No sessions indexed yet. Run `isess index`.")
 				}
@@ -421,7 +463,7 @@ func newListCmd(flags *appFlags) *cobra.Command {
 }
 
 func newShowCmd(flags *appFlags) *cobra.Command {
-	var includeTools, includeThinking, asJSON, asMarkdown bool
+	var includeTools, includeThinking, asJSON, asMarkdown, summary bool
 	var roles []string
 	var fromSeq, toSeq, head, tail int
 
@@ -430,6 +472,15 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 		Short: "Display a session transcript by ID or unique prefix",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if summary && (fromSeq > 0 || toSeq > 0 || head > 0 || tail > 0 || len(roles) > 0) {
+				return fmt.Errorf("--summary cannot be combined with --from, --to, --head, --tail or --role")
+			}
+			// A narrow range is usually a jump to a search match, where the
+			// tool calls are often the point: include them unless --tools is
+			// set explicitly.
+			if !cmd.Flags().Changed("tools") && fromSeq > 0 && toSeq > 0 && toSeq-fromSeq < showAutoToolsMaxRange {
+				includeTools = true
+			}
 			opts, err := buildShowFilterOpts(roles, includeTools, includeThinking, asJSON, fromSeq, toSeq, head, tail)
 			if err != nil {
 				return err
@@ -451,6 +502,10 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			}
 
 			shown, totalEligible := filterShowMessages(b.Messages, opts)
+			if summary {
+				shown = summaryMessages(b.Messages)
+				totalEligible = len(shown)
+			}
 			out := cmd.OutOrStdout()
 			if asJSON {
 				copyBundle := *b
@@ -459,7 +514,7 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			}
 
 			s := b.Session
-			sliced := opts.fromSeq > 0 || opts.toSeq > 0 || opts.head > 0 || opts.tail > 0 || len(opts.roles) > 0
+			sliced := summary || opts.fromSeq > 0 || opts.toSeq > 0 || opts.head > 0 || opts.tail > 0 || len(opts.roles) > 0
 			rangeSummary := formatShownSummary(shown, totalEligible, len(b.Messages), sliced)
 
 			if asMarkdown {
@@ -535,7 +590,8 @@ func newShowCmd(flags *appFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&includeTools, "tools", false, "include tool call summaries")
+	cmd.Flags().BoolVar(&includeTools, "tools", false, fmt.Sprintf("include tool call summaries (default on when --from/--to span fewer than %d messages)", showAutoToolsMaxRange))
+	cmd.Flags().BoolVar(&summary, "summary", false, "show only the first user request and the final assistant message")
 	cmd.Flags().BoolVar(&includeThinking, "thinking", false, "include model thinking blocks")
 	cmd.Flags().StringSliceVar(&roles, "role", nil, "filter by message role (user, assistant, tool, system)")
 	cmd.Flags().IntVar(&fromSeq, "from", 0, "show messages with sequence number >= N")
@@ -1022,4 +1078,64 @@ func formatShownSummary(shown []model.Message, totalEligible, totalAll int, slic
 	}
 	return fmt.Sprintf("%d of %d matching messages (seq %d..%d, %d total)",
 		len(shown), totalEligible, shown[0].Seq, shown[len(shown)-1].Seq, totalAll)
+}
+
+// searchContextMaxChars caps each message printed by `search --context`.
+const searchContextMaxChars = 1500
+
+// printSearchContext prints h.Context below a search hit, marking the matched
+// message with ">". Messages already printed for the same session (by an
+// overlapping window) are skipped. Tool calls show their summary; thinking is
+// left out.
+func printSearchContext(out io.Writer, h store.SearchHit, printed map[string]bool) {
+	if len(h.Context) == 0 {
+		return
+	}
+	for _, m := range h.Context {
+		key := fmt.Sprintf("%s#%d", h.Session.ID, m.Seq)
+		if printed[key] || !isMessageVisible(m, true, false) {
+			continue
+		}
+		printed[key] = true
+		text := m.Content
+		if m.Role == "tool" {
+			text = m.ToolSummary
+		}
+		text = strings.TrimSpace(text)
+		if n := len([]rune(text)); n > searchContextMaxChars {
+			text = string([]rune(text)[:searchContextMaxChars]) +
+				fmt.Sprintf(" … [+%d chars: isess show %s --from %d --to %d]", n-searchContextMaxChars, shortID(h.Session.ID), m.Seq, m.Seq)
+		}
+		marker := " "
+		if m.Seq == h.MatchSeq {
+			marker = ">"
+		}
+		fmt.Fprintf(out, "      %s #%d %s: %s\n", marker, m.Seq, strings.ToUpper(m.Role), strings.ReplaceAll(text, "\n", "\n          "))
+	}
+}
+
+// showAutoToolsMaxRange is the --from/--to span below which `show` includes
+// tool calls by default.
+const showAutoToolsMaxRange = 20
+
+// summaryMessages returns the first user message and the last assistant
+// message with content: the request and, usually, the agent's wrap-up.
+func summaryMessages(msgs []model.Message) []model.Message {
+	var out []model.Message
+	for _, m := range msgs {
+		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
+			out = append(out, m)
+			break
+		}
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
+			if len(out) == 0 || out[0].Seq != m.Seq {
+				out = append(out, m)
+			}
+			break
+		}
+	}
+	return out
 }

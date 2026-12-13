@@ -215,7 +215,7 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 	workspace,    -- col 4 (populated on seq = 1, or seq = 0 for empty sessions)
 	content,      -- col 5
 	tool_summary, -- col 6 (also indexes tool_input and tool_output)
-	tokenize = 'unicode61 remove_diacritics 2'
+	tokenize = 'porter unicode61 remove_diacritics 2'
 );
 
 -- Notes:
@@ -223,6 +223,9 @@ CREATE VIRTUAL TABLE messages_fts USING fts5(
 --     and (unixepoch('now') - 7*86400) * 1000 for 7 days ago.
 --   * files_touched is a JSON array:
 --     EXISTS (SELECT 1 FROM json_each(s.files_touched) WHERE value LIKE '%store.go%')
+--   * messages_fts.rowid = messages.id (negated sessions.rowid for an empty session's title row),
+--     so one session's rows can be searched with: messages_fts MATCH ? AND rowid BETWEEN lo AND hi.
+--   * Tokenizer is porter-stemmed: "wipe" also matches "wiped", "wiping".
 --   * Cross-message AND in one session: INTERSECT two messages_fts SELECTs on session_id.
 --   * Quote punctuation in FTS5 expressions: messages_fts MATCH '"state.vscdb"'
 --   * Snippet example: snippet(messages_fts, 5, '«', '»', '…', 20)

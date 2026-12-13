@@ -1072,3 +1072,124 @@ func TestIndexCommandMaxAgeDaysAndSinceOverride(t *testing.T) {
 		t.Fatalf("expected 1 additional session indexed with --since 90d, got:\n%s", out)
 	}
 }
+
+func TestSearchContextAndShowSummaryForAgents(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "index.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &model.SessionBundle{
+		Session: &model.Session{
+			ID: "claude_code:ctx-1", Agent: "claude_code", NativeID: "ctx-1", MachineID: "m1",
+			Title: "Reinstall", UpdatedAt: 1000, MessageCount: 6,
+		},
+		Messages: []model.Message{
+			{Seq: 1, Role: "user", Content: "reinstall everything and empty the sync folder"},
+			{Seq: 2, Role: "assistant", Content: "Emptying the dropbox folder now."},
+			{Seq: 3, Role: "tool", ToolName: "Bash", ToolSummary: "Bash(rm -rf ~/Dropbox/x/*) -> zsh: no matches found"},
+			{Seq: 4, Role: "assistant", Content: "The glob failed, so I wiped it with find instead."},
+			{Seq: 5, Role: "user", Content: "thanks"},
+			{Seq: 6, Role: "assistant", Content: "All done: both machines reinstalled."},
+		},
+	}
+	b.Session.ContentHash = model.ComputeHash(b)
+	if _, err := st.UpsertSession(ctx, b, true, false); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	runCmd := func(args ...string) (string, error) {
+		cmd := NewRootCmd()
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(append([]string{"--db", dbPath}, args...))
+		err := cmd.Execute()
+		return buf.String(), err
+	}
+
+	// -C prints neighbours, tool calls included, marks the match, and shows
+	// the match's seq on the hit line.
+	out, err := runCmd("search", "glob", "-C", "1")
+	if err != nil {
+		t.Fatalf("search -C: %v", err)
+	}
+	for _, want := range []string{"#4 assistant:", "  #3 TOOL: Bash(rm -rf", "> #4 ASSISTANT: The glob failed", "  #5 USER: thanks"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in search -C output:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "#2 ASSISTANT") {
+		t.Fatalf("context should stop at 1 message before the match:\n%s", out)
+	}
+
+	// Terms in different messages still find the session, labelled as such.
+	out, err = runCmd("search", "dropbox glob")
+	if err != nil {
+		t.Fatalf("search spread: %v", err)
+	}
+	if !strings.Contains(out, "terms spread across messages") {
+		t.Fatalf("expected spread label:\n%s", out)
+	}
+
+	// No session has every term: say so, then show any-term matches.
+	out, err = runCmd("search", "glob nonexistentterm")
+	if err != nil {
+		t.Fatalf("search fallback: %v", err)
+	}
+	if !strings.Contains(out, "nothing contains every term") || !strings.Contains(out, "Reinstall") {
+		t.Fatalf("expected any-term fallback:\n%s", out)
+	}
+
+	// JSON carries the mode and the context messages.
+	out, err = runCmd("search", "glob", "-C", "1", "--json")
+	if err != nil {
+		t.Fatalf("search --json: %v", err)
+	}
+	var hits []store.SearchHit
+	if err := json.Unmarshal([]byte(out), &hits); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out)
+	}
+	if len(hits) != 1 || hits[0].MatchMode != store.MatchMessage || len(hits[0].Context) != 3 {
+		t.Fatalf("unexpected JSON hits: %+v", hits)
+	}
+
+	// --sort seq lists a session's matches in order.
+	out, err = runCmd("search", "dropbox OR glob OR wiped", "--session", "ctx-1", "--sort", "seq")
+	if err != nil {
+		t.Fatalf("search --sort seq: %v", err)
+	}
+	if i2, i4 := strings.Index(out, "#2 "), strings.Index(out, "#4 "); i2 < 0 || i4 < 0 || i2 > i4 {
+		t.Fatalf("expected #2 before #4:\n%s", out)
+	}
+
+	// --summary shows the first request and the final message only.
+	out, err = runCmd("show", "ctx-1", "--summary")
+	if err != nil {
+		t.Fatalf("show --summary: %v", err)
+	}
+	if !strings.Contains(out, "[#1 USER") || !strings.Contains(out, "[#6 ASSISTANT") || strings.Contains(out, "[#4 ") {
+		t.Fatalf("unexpected --summary output:\n%s", out)
+	}
+	if _, err := runCmd("show", "ctx-1", "--summary", "--tail", "2"); err == nil {
+		t.Fatal("expected --summary with --tail to fail")
+	}
+
+	// Narrow ranges include tool calls unless --tools=false.
+	out, err = runCmd("show", "ctx-1", "--from", "2", "--to", "4")
+	if err != nil {
+		t.Fatalf("show range: %v", err)
+	}
+	if !strings.Contains(out, "[#3 TOOL") {
+		t.Fatalf("expected tool call in a narrow range:\n%s", out)
+	}
+	out, err = runCmd("show", "ctx-1", "--from", "2", "--to", "4", "--tools=false")
+	if err != nil {
+		t.Fatalf("show range no tools: %v", err)
+	}
+	if strings.Contains(out, "[#3 TOOL") {
+		t.Fatalf("expected no tool call with --tools=false:\n%s", out)
+	}
+}

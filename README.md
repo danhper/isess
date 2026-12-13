@@ -9,6 +9,17 @@ The archive lives in a folder you already sync (Dropbox, iCloud, Syncthing) or a
 
 Your data stays yours: no server, no account, no telemetry. Sessions only go where you point the sync.
 
+## Faster than grep for agents
+
+In a benchmark, fresh agents answered 99 questions about past sessions (Claude Code, Codex, Cursor, Antigravity), once with `isess` and once by grepping the raw session files. Every answer came from the middle or end of a session.
+
+| | Correct | Tool calls (median) | Time (median) | Time (p90) | Time (max) |
+|---|---|---|---|---|---|
+| `isess` | 96/99 | 4 | 13s | 20s | 2m44s |
+| grep | 99/99 | 8 | 40s | 2m9s | 4m42s |
+
+`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (101 minutes against 27).
+
 ## Setup with a Coding Agent
 
 The easiest way to install and configure `isess` is to let your coding agent (Claude Code, Codex, Cursor, …) do it. Copy and paste this prompt:
@@ -48,6 +59,7 @@ isess index
 isess search "sqlite fts5" --agent claude --since 30d
 isess search "sync" --here --sort recent
 isess search "auth" --session <id-or-prefix>      # list all matching turns in one session
+isess search "dropbox wipe" -C 2                  # print 2 messages around each match
 
 # Interactive fuzzy search with fzf
 isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview 'isess show {1}'
@@ -55,6 +67,7 @@ isess search "auth" --fzf | fzf --delimiter='\t' --with-nth=2,3,4,5,6 --preview 
 # Browse recent sessions (optionally filtered by file or branch) and inspect one
 isess list --here --file store.go --branch feat/
 isess show <id-or-prefix> --markdown --tail 20
+isess show <id-or-prefix> --summary               # first request and final answer only
 isess show <id-or-prefix> --from 10 --to 30 --tools --thinking
 
 # Run ad-hoc read-only SQL queries when you need custom joins or aggregations
@@ -167,7 +180,7 @@ Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `co
 
 - **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/.system_generated/logs/transcript_full.jsonl`).
 - **`internal/model/`** — Canonical normalized `Session`, `Message`, and `SessionBundle` types, content hashing, workspace/repo inference, and agent slug normalization.
-- **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
+- **`internal/store/`** — Local pure-Go SQLite (`modernc.org/sqlite`, WAL mode, porter-stemmed FTS5 with BM25 ranking) database kept strictly local on each computer (never placed directly inside a cloud-synced folder).
 - **`internal/sync/`** — Pluggable `SyncStore` (`List`, `Get`, `Put`, `Delete`) using **immutable per-machine delta segments** (`v1/machines/<machine-id>/deltas/*.jsonl.gz`), **periodic monthly compaction**, atomic `folder` and pure-Go SigV4 `s3` (AWS S3 / R2 / MinIO / B2 / S3-compatible) stores, and optional client-side `age` encryption + OS keychain helpers.
 - **`internal/daemon/`** — Debounced file watching with FSEvents on macOS and inotify on Linux, periodic indexing and sync, and service installation for `launchd` and `systemd --user`. If native notifications are unavailable, the watcher polls file metadata.
 
