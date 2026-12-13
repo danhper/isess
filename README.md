@@ -15,10 +15,10 @@ In a benchmark, fresh agents answered 99 questions about past sessions (Claude C
 
 | | Correct | Tool calls (median) | Time (median) | Time (p90) | Time (max) |
 |---|---|---|---|---|---|
-| `isess` | 96/99 | 4 | 14s | 20s | 2m45s |
-| grep | 99/99 | 8 | 41s | 2m10s | 4m42s |
+| `isess` | 96/99 | 4 | 13s | 20s | 2m44s |
+| grep | 99/99 | 8 | 40s | 2m9s | 4m42s |
 
-`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (103 minutes against 28).
+`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (101 minutes against 27).
 
 ## Setup with a Coding Agent
 
