@@ -11,14 +11,14 @@ Your data stays yours: no server, no account, no telemetry. Sessions only go whe
 
 ## Faster than grep for agents
 
-In a test, fresh agents answered 8 questions about past sessions, once with `isess` and once by grepping the raw session files (Claude Code, Codex, Cursor, Antigravity). Every answer came from the middle or end of a session.
+In a benchmark, fresh agents answered 99 questions about past sessions (Claude Code, Codex, Cursor, Antigravity), once with `isess` and once by grepping the raw session files. Every answer came from the middle or end of a session.
 
-| | Correct | Tool calls (median) | Time (median) | Time (max) |
-|---|---|---|---|---|
-| `isess` | 8/8 | 3 | 13s | 25s |
-| grep | 8/8 | 10 | 37s | 5m |
+| | Correct | Tool calls (median) | Time (median) | Time (p90) | Time (max) |
+|---|---|---|---|---|---|
+| `isess` | 96/99 | 4 | 14s | 20s | 2m45s |
+| grep | 99/99 | 8 | 41s | 2m10s | 4m42s |
 
-The 5-minute grep run took 47 tool calls: the agent had already deleted that session's transcript from disk, but `isess` still had it indexed.
+`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (103 minutes against 28).
 
 ## Setup with a Coding Agent
 
