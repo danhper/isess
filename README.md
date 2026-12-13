@@ -9,6 +9,17 @@ The archive lives in a folder you already sync (Dropbox, iCloud, Syncthing) or a
 
 Your data stays yours: no server, no account, no telemetry. Sessions only go where you point the sync.
 
+## Faster than grep for agents
+
+In a test, fresh agents answered 8 questions about past sessions, once with `isess` and once by grepping the raw session files (Claude Code, Codex, Cursor, Antigravity). Every answer came from the middle or end of a session.
+
+| | Correct | Tool calls (median) | Time (median) |
+|---|---|---|---|
+| `isess` | 8/8 | 3 | 13s |
+| grep | 8/8 | 10 | 37s |
+
+The worst grep run took 47 tool calls and 5 minutes. The agent had already deleted that session's transcript from disk, but `isess` still had it indexed.
+
 ## Setup with a Coding Agent
 
 The easiest way to install and configure `isess` is to let your coding agent (Claude Code, Codex, Cursor, …) do it. Copy and paste this prompt:
