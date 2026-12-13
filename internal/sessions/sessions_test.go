@@ -42,6 +42,14 @@ func TestClaudeDiscoverAndParse(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(subDir, "agent-sub1.jsonl"), []byte(subJSONL), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Claude Code appends untimestamped metadata (last-prompt, cost-state) when a
+	// session is exited or resumed, bumping the mtime long after the last message.
+	bumped := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	for _, p := range []string{filepath.Join(projDir, sid+".jsonl"), filepath.Join(subDir, "agent-sub1.jsonl")} {
+		if err := os.Chtimes(p, bumped, bumped); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	found, warns := sessions.DiscoverAll(sessions.DiscoverOptions{
 		Agents:             []string{model.AgentClaudeCode},
@@ -60,6 +68,10 @@ func TestClaudeDiscoverAndParse(t *testing.T) {
 	}
 	if b.Session.Title != "Fix auth timeout" || b.Session.GitBranch != "fix/auth" || b.Session.WorkspacePath != "/repo/app" {
 		t.Fatalf("unexpected session metadata: %+v", b.Session)
+	}
+	if want := time.Date(2026, 12, 8, 10, 0, 6, 0, time.UTC).UnixMilli(); b.Session.UpdatedAt != want {
+		t.Fatalf("UpdatedAt = %s, want last message %s (not the bumped mtime)",
+			time.UnixMilli(b.Session.UpdatedAt).UTC(), time.UnixMilli(want).UTC())
 	}
 	// Streaming dedup on msg_1: 100+150=250 in, 40+30=70 out (NOT 100+100+150 / 5+40+30).
 	if b.Session.InputTokens != 250 || b.Session.OutputTokens != 70 || b.Session.CacheReadTokens != 20 {

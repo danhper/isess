@@ -3,6 +3,7 @@ package sync_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -205,4 +206,145 @@ func TestSyncPreservesAccountAndSkipsNoSync(t *testing.T) {
 	if _, err := storeB.GetSessionBundle(ctx, "work-1"); err == nil {
 		t.Fatalf("expected local-only work-1 not to be synced to B")
 	}
+}
+
+func TestSyncReplacesMtimeInflatedUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	remote, err := isync.NewFolderStore(filepath.Join(t.TempDir(), "sync-folder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	openStore := func(name string) *store.Store {
+		st, err := store.Open(filepath.Join(t.TempDir(), name+".db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { st.Close() })
+		return st
+	}
+	storeA, storeB := openStore("a"), openStore("b")
+	engA, err := isync.NewEngine(storeA, remote, isync.EngineConfig{MachineID: "mach-a", CompactThreshold: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engB, err := isync.NewEngine(storeB, remote, isync.EngineConfig{MachineID: "mach-b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lastMsg := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC).UnixMilli()
+	inflated := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC).UnixMilli()
+	// Copy indexed by an older isess: updated_at is the bumped file mtime.
+	stale := makeBundle("claude_code:s1", "claude_code", "s1", "mach-a", "Session", "september-work", lastMsg)
+	stale.Session.UpdatedAt = inflated
+	stale.Session.ContentHash = model.ComputeHash(stale)
+	// Same session after reindexing with the fix.
+	fixed := makeBundle("claude_code:s1", "claude_code", "s1", "mach-a", "Session", "september-work", lastMsg)
+
+	compactedKeys := func() []string {
+		objs, err := remote.List(ctx, "v1/machines/mach-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, o := range objs {
+			keys = append(keys, o.Key)
+		}
+		return keys
+	}
+	checkUpdatedAt := func(st *store.Store, who string) {
+		t.Helper()
+		b, err := st.GetSessionBundle(ctx, "claude_code:s1")
+		if err != nil {
+			t.Fatalf("%s: %v", who, err)
+		}
+		if b.Session.UpdatedAt != lastMsg {
+			t.Fatalf("%s: updated_at = %s, want %s", who, time.UnixMilli(b.Session.UpdatedAt).UTC(), time.UnixMilli(lastMsg).UTC())
+		}
+	}
+
+	if _, err := storeA.UpsertSession(ctx, stale, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := engA.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keys := compactedKeys()
+	if len(keys) != 1 || !strings.Contains(keys[0], "/compacted/2026-10-") {
+		t.Fatalf("expected one 2026-10 archive, got %v", keys)
+	}
+	staleArchiveKey := keys[0]
+	staleArchive, err := remote.Get(ctx, staleArchiveKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := engB.Pull(ctx); err != nil || rep.SessionsUpdated != 1 {
+		t.Fatalf("B pull stale: rep=%+v err=%v", rep, err)
+	}
+
+	// Reindex on A corrects updated_at (lower than before) and pushes it.
+	if changed, err := storeA.UpsertSession(ctx, fixed, true, false); err != nil || !changed {
+		t.Fatalf("A reindex: changed=%v err=%v", changed, err)
+	}
+	if rep, err := engA.Push(ctx); err != nil || rep.SessionsPushed != 1 {
+		t.Fatalf("A push fixed: rep=%+v err=%v", rep, err)
+	}
+	// B already holds the inflated copy; the corrected delta must still win.
+	if rep, err := engB.Pull(ctx); err != nil || rep.SessionsUpdated != 1 {
+		t.Fatalf("B pull fixed: rep=%+v err=%v", rep, err)
+	}
+	checkUpdatedAt(storeB, "B after delta")
+
+	// Compaction moves the session to its real month and drops the old archive:
+	// no duplicate across month buckets.
+	if err := engA.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keys = compactedKeys()
+	if len(keys) != 1 || !strings.Contains(keys[0], "/compacted/2026-09-") {
+		t.Fatalf("expected the session to move to a single 2026-09 archive, got %v", keys)
+	}
+
+	// Even if deleting the old archive had failed, both a cold peer and the
+	// next compaction resolve to the corrected copy regardless of key order
+	// (2026-09 sorts before the leftover 2026-10 archive).
+	if err := remote.Put(ctx, staleArchiveKey, staleArchive); err != nil {
+		t.Fatal(err)
+	}
+	storeC := openStore("c")
+	engC, err := isync.NewEngine(storeC, remote, isync.EngineConfig{MachineID: "mach-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engC.Pull(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkUpdatedAt(storeC, "cold peer C")
+
+	other := makeBundle("claude_code:s2", "claude_code", "s2", "mach-a", "Other", "other-work", lastMsg)
+	if _, err := storeA.UpsertSession(ctx, other, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.Push(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := engA.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	keys = compactedKeys()
+	if len(keys) != 1 || !strings.Contains(keys[0], "/compacted/2026-09-") {
+		t.Fatalf("expected leftover 2026-10 archive to be dropped, got %v", keys)
+	}
+	storeD := openStore("d")
+	engD, err := isync.NewEngine(storeD, remote, isync.EngineConfig{MachineID: "mach-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := engD.Pull(ctx); err != nil || rep.SessionsUpdated != 2 {
+		t.Fatalf("D pull: rep=%+v err=%v", rep, err)
+	}
+	checkUpdatedAt(storeD, "cold peer D")
 }

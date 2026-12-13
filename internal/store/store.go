@@ -210,8 +210,22 @@ func (s *Store) UpsertSession(ctx context.Context, b *model.SessionBundle, isLoc
 			}
 			return false, nil
 		}
-		if !isLocal && !isIncomingNewer(sess.UpdatedAt, sess.MessageCount, sess.ContentHash, existingUpdated, existingMsgCount, existingHash) {
-			return false, nil
+		if !isLocal {
+			var existingLastMessageAt int64
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COALESCE(MAX(timestamp), 0) FROM messages WHERE session_id = ?`, sess.ID,
+			).Scan(&existingLastMessageAt); err != nil {
+				return false, err
+			}
+			cur := model.SessionVersion{
+				LastMessageAt: existingLastMessageAt,
+				UpdatedAt:     existingUpdated,
+				MessageCount:  existingMsgCount,
+				ContentHash:   existingHash,
+			}
+			if !model.BundleVersion(b).NewerThan(cur) {
+				return false, nil
+			}
 		}
 	}
 
@@ -990,16 +1004,6 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
-}
-
-func isIncomingNewer(inUpdated int64, inMsgs int, inHash string, curUpdated int64, curMsgs int, curHash string) bool {
-	if inUpdated != curUpdated {
-		return inUpdated > curUpdated
-	}
-	if inMsgs != curMsgs {
-		return inMsgs > curMsgs
-	}
-	return inHash > curHash
 }
 
 func isFTSSyntaxErr(err error) bool {

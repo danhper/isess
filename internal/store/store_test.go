@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -343,5 +344,68 @@ func TestStoreFileBranchSortSessionAndMultiRole(t *testing.T) {
 	}
 	if _, err := st.Search(ctx, SearchQuery{Query: "oauth", Role: "invalid"}); err == nil {
 		t.Fatalf("expected error for unknown role")
+	}
+}
+
+// syncedBundle builds a remote session copy whose messages are timestamped
+// one second apart starting at first; updatedAt is the stored UpdatedAt, which
+// older isess versions inflated with the source file mtime.
+func syncedBundle(nMsgs int, first, updatedAt int64) *model.SessionBundle {
+	b := &model.SessionBundle{Session: &model.Session{
+		ID: "claude_code:drift", Agent: "claude_code", NativeID: "drift", MachineID: "mach-b",
+		StartedAt: first, UpdatedAt: updatedAt, MessageCount: nMsgs,
+	}}
+	for i := range nMsgs {
+		b.Messages = append(b.Messages, model.Message{
+			Seq: i + 1, Role: "user", Content: fmt.Sprintf("message %d", i+1), Timestamp: first + int64(i)*1000,
+		})
+	}
+	b.Session.ContentHash = model.ComputeHash(b)
+	return b
+}
+
+func TestStoreRemoteUpsertReplacesMtimeInflatedCopy(t *testing.T) {
+	ctx := context.Background()
+	first := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC).UnixMilli()
+	inflated := time.Date(2026, 10, 2, 8, 0, 0, 0, time.UTC).UnixMilli()
+
+	stale := syncedBundle(3, first, inflated)       // old isess: mtime bump stuck
+	corrected := syncedBundle(3, first, first+2000) // same messages, recomputed
+	grown := syncedBundle(4, first, first+3000)     // later activity, still below the inflated value
+	for _, tc := range []struct {
+		name  string
+		order []*model.SessionBundle
+		want  *model.SessionBundle
+	}{
+		{"corrected after stale", []*model.SessionBundle{stale, corrected}, corrected},
+		{"stale after corrected", []*model.SessionBundle{corrected, stale}, corrected},
+		{"grown after stale", []*model.SessionBundle{stale, grown}, grown},
+		{"stale after grown", []*model.SessionBundle{grown, stale}, grown},
+		{"corrected after grown", []*model.SessionBundle{grown, corrected}, grown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := Open(filepath.Join(t.TempDir(), "index.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			for _, b := range tc.order {
+				cp := *b.Session
+				if _, err := st.UpsertSession(ctx, &model.SessionBundle{Session: &cp, Messages: b.Messages}, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotBundle, err := st.GetSessionBundle(ctx, "claude_code:drift")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := gotBundle.Session
+			if got.ContentHash != tc.want.Session.ContentHash || got.UpdatedAt != tc.want.Session.UpdatedAt ||
+				got.MessageCount != len(tc.want.Messages) {
+				t.Fatalf("kept updated_at=%s msgs=%d, want updated_at=%s msgs=%d",
+					time.UnixMilli(got.UpdatedAt).UTC(), got.MessageCount,
+					time.UnixMilli(tc.want.Session.UpdatedAt).UTC(), len(tc.want.Messages))
+			}
+		})
 	}
 }
