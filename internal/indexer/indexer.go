@@ -204,6 +204,10 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 
 func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool) string {
 	h := sha256.New()
+	if ds.Agent == model.AgentCodex {
+		// Reparse unchanged rollouts that previously skipped UserMessage items.
+		h.Write([]byte("codex:v2;"))
+	}
 	fmt.Fprintf(h, "meta:%s:%t;", account, syncEnabled)
 	now := time.Now()
 	for _, f := range ds.Files {
