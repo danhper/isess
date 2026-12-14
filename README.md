@@ -176,6 +176,23 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 
 Each entry specifies `paths = [...]`. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. `isess setup` detects every local agent directory (including sibling accounts such as `~/.claude.personal`) and writes these entries for you. See `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and non-interactive flags, or [docs/agent-setup.md](docs/agent-setup.md) for agent-driven setup.
 
+## Sharing Configuration Between Computers
+
+`config.toml` can pull in other config files with a top-level `include`, so settings shared by all your computers can live in your dotfiles (or any synced folder) while each machine keeps its own differences:
+
+```toml
+# ~/.config/isess/config.toml
+include = ["~/dotfiles/isess/shared.toml"]
+
+machine_id   = "..."
+machine_name = "laptop"
+
+[index]
+max_age_days = 90 # overrides the shared value on this machine only
+```
+
+Included files load first, in order, and the including file overrides them. Tables merge key by key; any other value replaces the included one, including arrays such as `exclude_matching` and the whole `[[index.sources]]` list. Paths may use `~` and `$HOME`; relative paths resolve against the including file. Included files can include others. When `isess setup` or `isess encryption` rewrites a config that has `include`, it writes only the values that differ from the included ones, so shared settings stay in the shared file. `isess status` lists the included files.
+
 ## Architecture
 
 - **`internal/sessions/`** — Self-contained discovery and direct transcript parsers for Claude Code, Codex (including `.jsonl.zst`), Cursor (IDE `state.vscdb` + Agent CLI JSONL), and Antigravity (`conversation_summaries.db` + `brain/*/.system_generated/logs/transcript_full.jsonl`).

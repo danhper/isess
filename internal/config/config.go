@@ -15,13 +15,24 @@ import (
 
 // Config holds user-level configuration for isess.
 type Config struct {
+	// Include lists other config files loaded before this one, in order;
+	// values in this file override them. Relative paths resolve against the
+	// including file's directory.
+	Include     []string     `toml:"include,omitempty"`
 	MachineID   string       `toml:"machine_id"`
 	MachineName string       `toml:"machine_name"`
 	DBPath      string       `toml:"db_path,omitempty"`
 	Index       IndexConfig  `toml:"index"`
 	Sync        SyncConfig   `toml:"sync"`
 	Daemon      DaemonConfig `toml:"daemon"`
+
+	// includedFiles lists every file read through include, in load order.
+	includedFiles []string
 }
+
+// IncludedFiles returns the absolute paths of the files loaded through
+// include (directly or nested), in load order.
+func (c Config) IncludedFiles() []string { return c.includedFiles }
 
 // SourceConfig configures one named or custom agent account/storage directory.
 // When any [[index.sources]] entries exist in config.toml, ONLY the configured
@@ -260,6 +271,22 @@ func Load(path string) (Config, error) {
 	if err := toml.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
 	}
+	if len(cfg.Include) > 0 {
+		tree, includes, files, err := loadTree(path, nil)
+		if err != nil {
+			return Config{}, err
+		}
+		merged, err := toml.Marshal(tree)
+		if err != nil {
+			return Config{}, fmt.Errorf("merging config %s: %w", path, err)
+		}
+		cfg = Default()
+		if err := toml.Unmarshal(merged, &cfg); err != nil {
+			return Config{}, fmt.Errorf("parsing config %s with its includes: %w", path, err)
+		}
+		cfg.Include = includes
+		cfg.includedFiles = files[:len(files)-1]
+	}
 	cfg.normalize()
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("invalid config %s: %w", path, err)
@@ -283,7 +310,13 @@ func Save(path string, cfg Config) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	data, err := toml.Marshal(cfg.forSave())
+	var data []byte
+	var err error
+	if len(cfg.Include) > 0 {
+		data, err = marshalWithIncludes(path, cfg)
+	} else {
+		data, err = toml.Marshal(cfg.forSave())
+	}
 	if err != nil {
 		return err
 	}

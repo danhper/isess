@@ -240,4 +240,5 @@ Verify:
 - After hand-editing `config.toml`:
   - **Source / sync / daemon changes:** run `isess index` (and `isess sync` if applicable) + `isess service restart`.
   - **Enabling `index_tool_input`, `index_tool_output`, or `index_thinking`:** run `isess index --full` + `isess service restart` (an incremental `isess index` or `isess setup --yes` will not backfill existing sessions).
+  - **Sharing settings between computers:** put the shared settings in a separate file (for example one managed by a dotfiles tool) and add `include = ["<path>"]` at the top of each machine's `config.toml`; the local file overrides included values. See the README's "Sharing Configuration Between Computers".
   - **Skipping sessions by workspace:** add Go regular expressions to `exclude_matching` under `[index]` (for example `exclude_matching = ["^/tmp/agent-run-"]` for headless agent runs), then `isess service restart`. Sessions already indexed or synced are kept.
