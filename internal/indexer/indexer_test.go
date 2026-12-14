@@ -230,3 +230,68 @@ func TestIndexerMaxAgeDaysAndPersistence(t *testing.T) {
 		t.Fatalf("max_age_days=-1: got discovered=%d indexed=%d, want 3 and 3", repAll.Discovered, repAll.Indexed)
 	}
 }
+
+func TestIndexerExcludeMatching(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "claude")
+	const keepID = "44444444-4444-4444-4444-444444444444"
+	const runID = "55555555-5555-5555-5555-555555555555"
+	writeMinimalClaudeTranscript(t, root, keepID, "/home/me/repo", "real work", "done")
+	writeMinimalClaudeTranscript(t, root, runID, "/tmp/agent-run-123/repo", "headless run", "done")
+
+	cfg := config.Default()
+	cfg.MachineID = "mach-test"
+	cfg.MachineName = "testbox"
+	cfg.DBPath = filepath.Join(tmp, "index.db")
+	cfg.Index.Agents = []string{"claude"}
+	cfg.Index.Sources = []config.SourceConfig{{Agent: "claude", Paths: []string{root}}}
+	cfg.Index.ExcludeMatching = []string{`^/tmp/agent-run-\d+(/|$)`}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	listIDs := func() map[string]bool {
+		t.Helper()
+		list, err := st.ListSessions(ctx, store.ListQuery{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := map[string]bool{}
+		for _, s := range list {
+			ids[s.NativeID] = true
+		}
+		return ids
+	}
+
+	rep, err := indexer.Run(ctx, cfg, st, indexer.Options{})
+	if err != nil || len(rep.Errors) != 0 {
+		t.Fatalf("indexer.Run: %+v err=%v", rep, err)
+	}
+	if rep.Indexed != 1 || rep.Skipped != 1 {
+		t.Fatalf("expected 1 indexed and 1 skipped, got %+v", rep)
+	}
+	if ids := listIDs(); !ids[keepID] || ids[runID] {
+		t.Fatalf("unexpected indexed sessions: %v", ids)
+	}
+
+	// Claude sessions are only excluded after parsing; the cursor must still be
+	// recorded so an unchanged excluded session is not reparsed every pass.
+	if _, ok, err := st.GetCursor(ctx, "claude_code", runID); err != nil || !ok {
+		t.Fatalf("expected a cursor for the excluded session, ok=%v err=%v", ok, err)
+	}
+
+	// Dropping the rule changes the fingerprint, so the session is picked up
+	// by an incremental pass.
+	cfg.Index.ExcludeMatching = nil
+	rep, err = indexer.Run(ctx, cfg, st, indexer.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := listIDs(); !ids[runID] {
+		t.Fatalf("expected excluded session to be indexed after removing the rule, got %v (report %+v)", ids, rep)
+	}
+}

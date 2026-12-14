@@ -239,4 +239,5 @@ Verify:
 - For the full `config.toml` reference and every `isess setup` flag, run `isess setup --help`.
 - After hand-editing `config.toml`:
   - **Source / sync / daemon changes:** run `isess index` (and `isess sync` if applicable) + `isess service restart`.
-  - **Enabling `index_tool_input`, `index_tool_output`, `index_thinking`, or `include_agent_runs`:** run `isess index --full` + `isess service restart` (an incremental `isess index` or `isess setup --yes` will not backfill existing sessions).
+  - **Enabling `index_tool_input`, `index_tool_output`, or `index_thinking`:** run `isess index --full` + `isess service restart` (an incremental `isess index` or `isess setup --yes` will not backfill existing sessions).
+  - **Skipping sessions by workspace:** add Go regular expressions to `exclude_matching` under `[index]` (for example `exclude_matching = ["^/tmp/agent-run-"]` for headless agent runs), then `isess service restart`. Sessions already indexed or synced are kept.

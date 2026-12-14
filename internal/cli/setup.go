@@ -132,8 +132,7 @@ Important rules:
                              # After enabling either, run ` + "`isess index --full`" + `.
   max_message_bytes  = 65536 # per stored text field; -1 = no limit
   max_age_days       = 365 # only index local sessions modified within the last N days; -1 = no limit (does not prune persisted sessions)
-  include_agent_runs = false
-  exclude_paths      = []  # substrings matched against workspace paths
+  exclude_matching   = []  # Go regexps matched against workspace paths, e.g. ["^/tmp/agent-run-"]
 
   [[index.sources]]
   agent = "claude"
@@ -271,7 +270,7 @@ repo for the full end-to-end installation + setup runbook):
    a warning). Confirm plaintext=0 if encryption was enabled on an existing store;
    run ` + "`isess encryption migrate`" + ` otherwise. After hand-editing config.toml, run
    ` + "`isess index`" + ` + ` + "`isess service restart`" + ` (use ` + "`isess index --full`" + ` after enabling
-   index_tool_input, index_tool_output, index_thinking, or include_agent_runs).
+   index_tool_input, index_tool_output, or index_thinking).
 `
 
 type setupDeps struct {

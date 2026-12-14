@@ -14,7 +14,7 @@ import (
 	"github.com/danhper/isess/internal/model"
 )
 
-func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns bool) ([]Discovered, []string) {
+func discoverClaude(projectsDirs []string, since time.Time) ([]Discovered, []string) {
 	var warnings []string
 	var out []Discovered
 	seenIDs := map[string]bool{}
@@ -31,9 +31,6 @@ func discoverClaude(projectsDirs []string, since time.Time, includeAgentRuns boo
 		}
 		for _, entry := range entries {
 			if !entry.IsDir() {
-				continue
-			}
-			if !includeAgentRuns && isAgentRun(entry.Name()) {
 				continue
 			}
 			dirPath := filepath.Join(projectsDir, entry.Name())

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baum-ai/agentsessions/collector/model"
 	imodel "github.com/danhper/isess/internal/model"
 )
 
@@ -47,7 +46,6 @@ type DiscoverOptions struct {
 	CursorStorePaths   []string
 	CursorProjectsDirs []string
 	AntigravityRoots   []string
-	IncludeAgentRuns   bool
 }
 
 func (o DiscoverOptions) wants(agent string) bool {
@@ -61,12 +59,12 @@ func DiscoverAll(opts DiscoverOptions) ([]Discovered, []string) {
 	var warnings []string
 
 	if opts.wants(imodel.AgentClaudeCode) {
-		cs, warns := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since, opts.IncludeAgentRuns)
+		cs, warns := discoverClaude(cleanDirs(opts.ClaudeProjectsDirs), opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
 	if opts.wants(imodel.AgentCodex) {
-		cs, warns := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since, opts.IncludeAgentRuns)
+		cs, warns := discoverCodex(cleanDirs(opts.CodexHomeDirs), opts.Since)
 		out = append(out, cs...)
 		warnings = append(warnings, warns...)
 	}
@@ -200,10 +198,6 @@ func parseTime(raw string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
-}
-
-func isAgentRun(p string) bool {
-	return model.IsAgentRun(p)
 }
 
 func cleanDirs(dirs []string) []string {
