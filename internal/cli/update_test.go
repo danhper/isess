@@ -216,6 +216,9 @@ func TestSelfUpdateReplacesBinaryAndInvokesNewPostUpdate(t *testing.T) {
 }
 
 func TestPostUpdateLocalUpdatesOnlyInstalledOutdatedSkillsAndSyncsServiceAndDB(t *testing.T) {
+	// Skill discovery honours these; a developer shell may point them at a real account.
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 
@@ -296,6 +299,9 @@ func TestPostUpdateLocalUpdatesOnlyInstalledOutdatedSkillsAndSyncsServiceAndDB(t
 }
 
 func TestSelfUpdateAlreadyUpToDateStillRefreshesOutdatedSkill(t *testing.T) {
+	// Skill discovery honours these; a developer shell may point them at a real account.
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	srv := buildTestReleaseServer(t, "v0.3.0", []byte("unused"))
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
