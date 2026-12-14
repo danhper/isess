@@ -22,7 +22,7 @@ In a benchmark, fresh agents answered 99 questions about past sessions (Claude C
 | `isess` | 96/99 | 4 | 13s | 20s | 2m44s |
 | grep | 99/99 | 8 | 40s | 2m9s | 4m42s |
 
-`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (101 minutes against 27). Grep was more thorough: it answered all 99 fully. On the 3 that `isess` missed, its agent found the right session but returned only one of the two facts (twice), or answered from a related session (once). [How it was run, per-harness results, and its limits](docs/benchmark.md).
+`isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (101 minutes against 27). See [`benchmark.md`](docs/benchmark.md) for more details.
 
 ## Installation
 
