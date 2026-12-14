@@ -26,42 +26,25 @@ In a benchmark, fresh agents answered 99 questions about past sessions (Claude C
 
 ## Installation
 
-Prebuilt binaries are available for Linux and macOS (amd64 and arm64). This downloads the latest release, checks it against the published checksums, and installs it to `~/.local/bin`:
-
-```sh
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
-TAG=$(curl -fsSL https://api.github.com/repos/danhper/isess/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
-NAME="isess_${TAG}_${OS}_${ARCH}"
-cd "$(mktemp -d)"
-curl -fsSLO "https://github.com/danhper/isess/releases/download/${TAG}/${NAME}.tar.gz"
-curl -fsSLO "https://github.com/danhper/isess/releases/download/${TAG}/checksums.txt"
-grep " ${NAME}.tar.gz\$" checksums.txt | shasum -a 256 -c -
-tar -xzf "${NAME}.tar.gz"
-mkdir -p ~/.local/bin && install -m 0755 "${NAME}/isess" ~/.local/bin/isess
-```
-
-Make sure `~/.local/bin` is on your `PATH`. You can also download a binary from the [releases page](https://github.com/danhper/isess/releases) yourself, or build from source with Go 1.27 or later:
-
-```sh
-go install github.com/danhper/isess/cmd/isess@latest
-```
-
-Then run the interactive setup. It detects your agents and accounts, asks where to sync (a folder, an `s3://bucket/prefix`, or nowhere) and whether to encrypt, installs the agent skill, runs the first index and sync, and starts the background service (launchd on macOS, a systemd user unit on Linux):
-
-```sh
-isess setup
-```
-
-To upgrade later, run `isess self-update`. It also refreshes the installed skills and the background service.
-
-### Or let your coding agent set it up
+### Let your agent install and set it up
 
 Paste this prompt into Claude Code, Codex, Cursor, or another coding agent. It follows the [agent runbook](docs/agent-setup.md) and asks you before it indexes or syncs anything:
 
 ```text
 Install and set up isess (https://github.com/danhper/isess) for me by following the agent runbook at https://raw.githubusercontent.com/danhper/isess/main/docs/agent-setup.md. Before enabling sync or running anything that indexes or pushes sessions, ask me which agent accounts to index, whether and where to sync (folder or S3), and whether to encrypt synced data. Finish by verifying the installation with `isess status`.
 ```
+
+### Install manually
+
+Download a binary for Linux or macOS from the [releases page](https://github.com/danhper/isess/releases), or build from source with Go 1.27 or later:
+
+```sh
+go install github.com/danhper/isess/cmd/isess@latest
+```
+
+Then run `isess setup`. It detects your agents and accounts, asks where to sync (a folder, an `s3://bucket/prefix`, or nowhere) and whether to encrypt, installs the agent skill, and starts the background service.
+
+To upgrade later, run `isess self-update`.
 
 ## Quick Start
 
