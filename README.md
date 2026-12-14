@@ -20,35 +20,50 @@ In a benchmark, fresh agents answered 99 questions about past sessions (Claude C
 
 `isess` was faster on 95 of the 99 questions, and the grep runs took 3.7x as much total time (101 minutes against 27).
 
-## Setup with a Coding Agent
-
-The easiest way to install and configure `isess` is to let your coding agent (Claude Code, Codex, Cursor, …) do it. Copy and paste this prompt:
-
-```text
-Install and set up isess (https://github.com/danhper/isess) for me by following the agent runbook at https://raw.githubusercontent.com/danhper/isess/main/docs/agent-setup.md. Before enabling sync or running anything that indexes or pushes sessions, ask me which agent accounts to index, whether and where to sync (folder or S3), and whether to encrypt synced data. Finish by verifying the installation with `isess status`.
-```
-
-The [runbook](docs/agent-setup.md) covers installation, account detection, sync, encryption, background service setup, and verification end to end.
-
 ## Installation
 
-Prebuilt binaries are available for Linux and macOS (amd64 and arm64). The background service supports launchd (macOS) and systemd user units (Linux). Building from source requires Go 1.27 or later.
+Prebuilt binaries are available for Linux and macOS (amd64 and arm64). This downloads the latest release, checks it against the published checksums, and installs it to `~/.local/bin`:
 
-Download a prebuilt binary for your platform from the [GitHub releases](https://github.com/danhper/isess/releases) and put `isess` somewhere on your `PATH`, or install from source:
+```sh
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+TAG=$(curl -fsSL https://api.github.com/repos/danhper/isess/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+NAME="isess_${TAG}_${OS}_${ARCH}"
+cd "$(mktemp -d)"
+curl -fsSLO "https://github.com/danhper/isess/releases/download/${TAG}/${NAME}.tar.gz"
+curl -fsSLO "https://github.com/danhper/isess/releases/download/${TAG}/checksums.txt"
+grep " ${NAME}.tar.gz\$" checksums.txt | shasum -a 256 -c -
+tar -xzf "${NAME}.tar.gz"
+mkdir -p ~/.local/bin && install -m 0755 "${NAME}/isess" ~/.local/bin/isess
+```
+
+Make sure `~/.local/bin` is on your `PATH`. You can also download a binary from the [releases page](https://github.com/danhper/isess/releases) yourself, or build from source with Go 1.27 or later:
 
 ```sh
 go install github.com/danhper/isess/cmd/isess@latest
 ```
 
-The examples below assume `isess` is on your `PATH`.
+Then run the interactive setup. It detects your agents and accounts, asks where to sync (a folder, an `s3://bucket/prefix`, or nowhere) and whether to encrypt, installs the agent skill, runs the first index and sync, and starts the background service (launchd on macOS, a systemd user unit on Linux):
+
+```sh
+isess setup
+```
+
+To upgrade later, run `isess self-update`. It also refreshes the installed skills and the background service.
+
+### Or let your coding agent set it up
+
+Paste this prompt into Claude Code, Codex, Cursor, or another coding agent. It follows the [agent runbook](docs/agent-setup.md) and asks you before it indexes or syncs anything:
+
+```text
+Install and set up isess (https://github.com/danhper/isess) for me by following the agent runbook at https://raw.githubusercontent.com/danhper/isess/main/docs/agent-setup.md. Before enabling sync or running anything that indexes or pushes sessions, ask me which agent accounts to index, whether and where to sync (folder or S3), and whether to encrypt synced data. Finish by verifying the installation with `isess status`.
+```
 
 ## Quick Start
 
-```sh
-# One-step interactive onboarding: config, agent accounts, sync + encryption,
-# agent skill, first index/sync, and the background service (launchd / systemd)
-isess setup
+The examples below assume `isess` is on your `PATH` and `isess setup` has run.
 
+```sh
 # Inspect status and detected agent stores
 isess status
 
@@ -117,7 +132,20 @@ profile  = "r2"                                        # reads ~/.aws/credential
 # secret_access_key         = "..."
 ```
 
-- **CLI setup**: `isess setup --sync-s3-bucket my-bucket --sync-s3-endpoint https://<account>.r2.cloudflarestorage.com --sync-s3-region auto --sync-s3-profile r2` (add `--yes` for non-interactive use), or enter `s3://my-bucket/isess` at the sync prompt of `isess setup`.
+- **CLI setup**: `isess setup --sync-s3-bucket my-bucket --sync-s3-endpoint https://<account>.r2.cloudflarestorage.com --sync-s3-region auto --sync-s3-profile r2` (add `--yes` for non-interactive use), or enter `s3://my-bucket/isess` at the sync prompt of `isess setup`, which then asks for the endpoint, region, and profile.
+- **Credentials for the background service**: the launchd / systemd service doesn't see your shell's environment variables, so keep the keys in a profile (or in `config.toml`) rather than in `AWS_*` / `ISESS_S3_*` variables. A profile named `r2` looks like this (both files mode `0600`):
+
+  ```ini
+  # ~/.aws/credentials
+  [r2]
+  aws_access_key_id     = ...
+  aws_secret_access_key = ...
+
+  # ~/.aws/config
+  [profile r2]
+  region = auto
+  ```
+- **Self-hosted servers** (MinIO, Garage, Ceph, …): plain `http://` endpoints work, and the region is whatever the server expects (for example `garage` for Garage). Path-style URLs are used by default whenever an endpoint is set.
 - **Credentials precedence**: `ISESS_S3_ACCESS_KEY_ID` / `ISESS_S3_SECRET_ACCESS_KEY` (+ optional `ISESS_S3_SESSION_TOKEN`) → `[sync.s3]` `access_key_id` + `secret_access_key` / `secret_access_key_command` → `[sync.s3] profile` (`~/.aws/credentials` & `~/.aws/config`, including `credential_process`, `region`, and `endpoint_url`) → `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` → `AWS_PROFILE` / `[default]` profile. Explicit `isess` config/profile takes precedence over ambient `AWS_*` shell variables so work AWS sessions never interfere with personal sync.
 - **Encryption**: `[sync.encryption]` (`age`) works transparently on top of S3 just like folder sync — objects are encrypted client-side before upload (`*.jsonl.gz.age`).
 
@@ -176,9 +204,48 @@ paths = ["~/.gemini/antigravity", "~/.gemini/antigravity-cli"]
 
 Each entry lists one or more `paths` for that account. Omit `paths` to use the agent's default location on each machine (`~/.claude`, `~/.codex`, Cursor's and Antigravity's OS-specific stores; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are ignored so an account always resolves to the same directory), which lets one shared source list (see below) work across Linux and macOS. When `[[index.sources]]` is present in `config.toml`, **only** the configured sources are indexed, watched by `isess daemon`, shown in `isess status`, and targeted by `isess skill install` (if `[[index.sources]]` is omitted, all 4 default agents are auto-discovered). Filter by account with `--account <name>` in `list`, `search`, and `index`. `isess setup` detects every local agent directory (including sibling accounts such as `~/.claude.personal`) and writes these entries for you. See `isess setup --help` (`isess help setup`) for the complete `config.toml` reference and non-interactive flags, or [docs/agent-setup.md](docs/agent-setup.md) for agent-driven setup.
 
+## Skipping Sessions
+
+To leave some sessions out of the index, for example throwaway sessions from scripts that run agents headlessly in temporary directories, list Go regular expressions in `exclude_matching`. A session is skipped when its working directory matches any of them:
+
+```toml
+[index]
+exclude_matching = ['(^|/)agent-run-']   # any directory in the path starting with "agent-run-"
+exclude_paths    = ['/tmp/scratch']      # plain substrings also work
+```
+
+Restart the service (`isess service restart`) after changing them. Sessions that were already indexed or synced are kept.
+
 ## Sharing Configuration Between Computers
 
 `config.toml` can pull in other config files with a top-level `include`, so settings shared by all your computers can live in your dotfiles (or any synced folder) while each machine keeps its own differences:
+
+```toml
+# ~/dotfiles/isess/shared.toml
+[index]
+exclude_matching = ['(^|/)agent-run-']
+
+# Sources without paths use each machine's default location, so one list
+# works on Linux and macOS.
+[[index.sources]]
+agent = "claude"
+name  = "work"
+
+[[index.sources]]
+agent = "claude"
+name  = "personal"
+paths = ["~/.claude.personal"]
+
+[[index.sources]]
+agent = "codex"
+
+[sync]
+backend     = "folder"
+folder_path = "~/Dropbox/isess"
+
+[sync.encryption]
+method = "age"
+```
 
 ```toml
 # ~/.config/isess/config.toml
@@ -186,6 +253,9 @@ include = ["~/dotfiles/isess/shared.toml"]
 
 machine_id   = "..."
 machine_name = "laptop"
+
+[sync.encryption]
+identity_file = "~/.config/isess/age.key" # where this machine keeps the key
 
 [index]
 max_age_days = 90 # overrides the shared value on this machine only

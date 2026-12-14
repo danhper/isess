@@ -24,9 +24,11 @@ Otherwise, if not installed (or upgrading from an older version without `self-up
 
 ### Option A: Prebuilt binary from GitHub Releases (recommended)
 
-Supported platforms: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`.
+Supported platforms: `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`. Run the block as one command (it's wrapped in a subshell, so its `exit` and `trap` never affect the user's shell):
 
 ```sh
+(
+set -e
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -53,9 +55,11 @@ curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMPDIR}/checksums.txt"
 tar -xzf "${TMPDIR}/${ARCHIVE}" -C "$TMPDIR"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "${TMPDIR}/isess_${TAG}_${OS}_${ARCH}/isess" "$HOME/.local/bin/isess"
+"$HOME/.local/bin/isess" --version
+)
 ```
 
-If `~/.local/bin` is not yet on `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to the user's shell profile (or install into `/usr/local/bin/isess` if preferred and writable).
+If `~/.local/bin` is not yet on `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to the user's shell profile (or install into `/usr/local/bin/isess` if preferred and writable). Your own shell may be non-interactive and not read that profile: in that case call `~/.local/bin/isess` by its full path, or prefix your commands with `export PATH="$HOME/.local/bin:$PATH";`. The background service records the binary's absolute path, so it does not depend on `PATH`.
 
 ### Option B: Install from source (requires Go)
 
@@ -83,7 +87,7 @@ isess status --json
 
 Inspect:
 - `config_path` and `config_exists` — whether `config.toml` already exists.
-- `detected_candidates` — every local agent store `isess` detected on disk, including sibling accounts (`~/.claude.personal`, `~/.codex-work`, etc.), Cursor IDE's `state.vscdb`, Antigravity CLI, and Orca's `agy-sessions` container, along with each candidate's `suggested_name` and `configured` flag.
+- `detected_candidates` — every local agent store `isess` detected on disk, including sibling accounts (`~/.claude.personal`, `~/.codex-work`, etc.), Cursor IDE's `state.vscdb`, Antigravity CLI, and Orca's `agy-sessions` container, along with each candidate's `suggested_name` and `configured` flag. `configured` means the current config already indexes that store. Before any config exists, only the default stores (`~/.claude`, `~/.codex`, …) count as configured, so sibling accounts such as `~/.claude.personal` show `configured: false` even though `isess setup --yes` will add them.
 - `sync` and `encryption` — if sync is already configured, also run `isess encryption status`.
 
 ---
@@ -104,7 +108,8 @@ Before writing config or pushing anything to a sync store, confirm anything the 
    - Key storage: file (`~/.config/isess/age.key`, mode `0600` — recommended on headless Linux / SSH) or OS keychain (`--keychain` — macOS Keychain or desktop Linux Secret Service)?
 4. **Optional preferences**:
    - Friendly machine name (defaults to hostname).
-   - Whether to index full tool inputs/outputs (`index_tool_input` / `index_tool_output` in `config.toml`; off by default because it increases DB size).
+   - Whether to index full tool inputs/outputs (`index_tool_input` / `index_tool_output` in `config.toml`; off by default because it increases DB size). There is no setup flag for these: if the user wants them, use the two-step approach in section 5 and set them in `config.toml` before the first index.
+   - Whether to skip some sessions by working directory, for example throwaway runs from scripts that start agents in temporary directories (`exclude_matching` regular expressions in `config.toml`, also via the two-step approach).
 
 ---
 
@@ -117,7 +122,19 @@ Handle any prerequisite below **before** running `isess setup --yes`:
 The installed `launchd` / `systemd` background service does **not** inherit shell environment variables (`ISESS_S3_*`, `AWS_*`). Relying on env vars will make the initial sync succeed during setup and then fail in the background daemon.
 
 Use one of these daemon-safe setups:
-- **Preferred (`~/.aws/credentials` + `~/.aws/config` profile):** Configure a named profile (e.g. `r2` or `isess`, supporting static keys or `credential_process`), then pass `--sync-s3-profile <name>` to `isess setup --yes`.
+- **Preferred (`~/.aws/credentials` + `~/.aws/config` profile):** Configure a named profile (e.g. `r2` or `isess`, supporting static keys or `credential_process`), then pass `--sync-s3-profile <name>` to `isess setup --yes`. Note the different section headers in the two files, and create them with mode `0600`:
+  ```ini
+  # ~/.aws/credentials
+  [isess]
+  aws_access_key_id     = <key id>
+  aws_secret_access_key = <secret>
+
+  # ~/.aws/config
+  [profile isess]
+  region = <region>
+  ```
+  Write the secret without echoing it to the terminal or your output (for example pipe it into `cat > ~/.aws/credentials` from the user's password manager, or have the user paste it into the file).
+- **Self-hosted S3 (MinIO, Garage, Ceph, …):** plain `http://` endpoints work, path-style URLs are used automatically when an endpoint is set, and the region is whatever the server expects (`garage` for Garage, usually `us-east-1` for MinIO).
 - **Config-based credentials:** Run `isess setup --yes --skip-index --skip-service --sync-s3-bucket ...`, then edit `config.toml` (`0600`) to add `access_key_id` and `secret_access_key_command` (preferred, e.g. OS keychain) or `secret_access_key` under `[sync.s3]`, then run `isess index`, `isess sync`, and `isess service install`.
 
 ### B. Joining an already-encrypted sync store (2nd+ machine)
@@ -179,7 +196,7 @@ isess setup --yes \
 
 ### Multi-account & local-only (`sync = false`) sources
 
-You have two ways to configure custom accounts:
+`isess setup --yes` without `--source` adds **every** candidate from `detected_candidates`, sibling accounts included, under its `suggested_name`, and syncs all of them. If that matches what the user approved, you need nothing else. Otherwise there are two ways to configure custom accounts:
 
 1. **Via flags (`--source` / `--local-source`):**
    ```sh
@@ -191,6 +208,7 @@ You have two ways to configure custom accounts:
      --source "antigravity=~/.gemini/antigravity,~/.gemini/antigravity-cli,<orca-agy-sessions-path>" \
      --sync-folder "<path>" --encrypt
    ```
+   - Quote each value. `isess` expands `~` itself, so `"claude/personal=~/.claude.personal"` works whatever the shell does.
    - **Important:** Passing `--source` or `--local-source` **replaces all** `[[index.sources]]`. Copy every path you want to keep from `isess status --json` (`detected_candidates`) so you don't drop Cursor IDE's `state.vscdb` or Orca's `agy-sessions` directory.
    - For Orca, always list the `agy-sessions` container itself (`~/Library/Application Support/orca/agy-sessions` on macOS; `~/.config/orca/agy-sessions` or `~/.local/share/orca/agy-sessions` on Linux), **never** its per-session hash subdirectories.
 
@@ -229,7 +247,8 @@ Verify:
 - `Config:` points to the expected `config.toml` and `Detected local agent sources:` matches what the user approved (with `[local-only]` on any `sync = false` sources).
 - `Skills:` shows the `isess` skill installed for the configured agents.
 - `Service:` reports running/active.
-  - *Headless Linux / container note:* `systemctl --user` requires an active user D-Bus session (and `loginctl enable-linger "$USER"` to survive logout). If service installation failed for that reason, report it to the user and note they can run `isess daemon` under their preferred supervisor.
+  - *Headless Linux / container note:* `systemctl --user` requires an active user D-Bus session. A user service also stops when the user's last session ends unless lingering is on: check `loginctl show-user "$USER" -p Linger`, and on a server the user logs out of, suggest `loginctl enable-linger "$USER"` (ask first; it changes a system setting). If service installation failed for that reason, report it to the user and note they can run `isess daemon` under their preferred supervisor.
+- When joining an existing store: the setup output's sync line shows `pulled=` greater than 0, and `isess status` lists the other computers under `By machine:`. If it doesn't, run `isess sync` and check its errors.
 - If encrypted: `Identity: ... (OK)` and `plaintext=0`. If `plaintext > 0` (e.g. encryption was just enabled on an existing store), run `isess encryption migrate`, re-check `isess encryption status`, and remind the user to run `isess service restart` on their other machines.
 
 ---
