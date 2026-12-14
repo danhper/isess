@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -71,10 +72,14 @@ type IndexConfig struct {
 	// MaxAgeDays limits local indexing to sessions modified within the last N
 	// days; 0 (or unset) defaults to DefaultMaxAgeDays (365) and -1 disables
 	// the limit. This only affects indexing, never persistence.
-	MaxAgeDays       int            `toml:"max_age_days"`
-	IncludeAgentRuns bool           `toml:"include_agent_runs"`
-	ExcludePaths     []string       `toml:"exclude_paths,omitempty"`
-	Sources          []SourceConfig `toml:"sources,omitempty"`
+	MaxAgeDays int `toml:"max_age_days"`
+	// ExcludePaths skips sessions whose workspace path contains any of these
+	// substrings (case-insensitive).
+	ExcludePaths []string `toml:"exclude_paths,omitempty"`
+	// ExcludeMatching skips sessions whose workspace path matches any of these
+	// Go regular expressions (e.g. "^/tmp/agent-run-").
+	ExcludeMatching []string       `toml:"exclude_matching,omitempty"`
+	Sources         []SourceConfig `toml:"sources,omitempty"`
 }
 
 // Since returns the local indexing cutoff time relative to now, or the zero
@@ -471,4 +476,20 @@ func cleanExpandedPaths(in []string) []string {
 		}
 	}
 	return out
+}
+
+// ExcludeMatchers compiles index.exclude_matching into regular expressions.
+func (c IndexConfig) ExcludeMatchers() ([]*regexp.Regexp, error) {
+	var out []*regexp.Regexp
+	for i, p := range c.ExcludeMatching {
+		if strings.TrimSpace(p) == "" {
+			return nil, fmt.Errorf("index.exclude_matching[%d]: empty pattern would exclude every session", i)
+		}
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, fmt.Errorf("index.exclude_matching[%d]: %w", i, err)
+		}
+		out = append(out, re)
+	}
+	return out, nil
 }

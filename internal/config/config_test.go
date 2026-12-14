@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -157,5 +158,47 @@ func TestLoadMaxAgeDays(t *testing.T) {
 	// Zero-value IndexConfig falls back to DefaultMaxAgeDays.
 	if got, want := (IndexConfig{}).Since(now), now.AddDate(0, 0, -DefaultMaxAgeDays); !got.Equal(want) {
 		t.Errorf("zero IndexConfig.Since()=%v, want %v", got, want)
+	}
+}
+
+func TestLoadExcludeMatching(t *testing.T) {
+	load := func(t *testing.T, body string) (Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("[index]\n"+body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+
+	cfg, err := load(t, `exclude_matching = ['^/tmp/agent-run-\d+', 'scratch']`)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	res, err := cfg.Index.ExcludeMatchers()
+	if err != nil || len(res) != 2 {
+		t.Fatalf("ExcludeMatchers() = %v, %v", res, err)
+	}
+	if !res[0].MatchString("/tmp/agent-run-42/repo") || res[0].MatchString("/home/agent-run-42") {
+		t.Fatalf("pattern %q matched unexpectedly", res[0])
+	}
+
+	// Save + Load round-trip keeps the patterns verbatim.
+	savedPath := filepath.Join(t.TempDir(), "saved.toml")
+	if err := Save(savedPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(savedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Index.ExcludeMatching; len(got) != 2 || got[0] != `^/tmp/agent-run-\d+` || got[1] != "scratch" {
+		t.Fatalf("round-trip exclude_matching = %q", got)
+	}
+
+	for _, bad := range []string{`exclude_matching = ['(unclosed']`, `exclude_matching = ['']`, `exclude_matching = ['  ']`} {
+		if _, err := load(t, bad); err == nil || !strings.Contains(err.Error(), "index.exclude_matching[0]") {
+			t.Errorf("Load(%s) error = %v, want index.exclude_matching[0] error", bad, err)
+		}
 	}
 }

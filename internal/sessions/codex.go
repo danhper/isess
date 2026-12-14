@@ -142,7 +142,7 @@ func readCodexHeader(path string) (*codexSessionMeta, error) {
 	return &meta, nil
 }
 
-func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns bool) ([]Discovered, []string) {
+func discoverCodex(codexHomes []string, since time.Time) ([]Discovered, []string) {
 	var warnings []string
 
 	type entry struct {
@@ -196,9 +196,6 @@ func discoverCodex(codexHomes []string, since time.Time, includeAgentRuns bool) 
 
 		for _, e := range entries {
 			if e.meta.isSubagent() || seenIDs[e.meta.ID] {
-				continue
-			}
-			if !includeAgentRuns && isAgentRun(e.meta.CWD) {
 				continue
 			}
 

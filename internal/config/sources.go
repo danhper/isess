@@ -12,6 +12,9 @@ import (
 )
 
 func (c *Config) validate() error {
+	if _, err := c.Index.ExcludeMatchers(); err != nil {
+		return err
+	}
 	for i, s := range c.Index.Sources {
 		if _, ok := model.ParseAgent(s.Agent); !ok {
 			return fmt.Errorf("index.sources[%d]: unknown agent %q (use claude, codex, cursor, antigravity)", i, s.Agent)

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -75,6 +76,10 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	if err != nil {
 		return rep, err
 	}
+	excl, err := newExcluder(cfg.Index)
+	if err != nil {
+		return rep, err
+	}
 
 	var activeSources []config.ResolvedSource
 	for _, src := range resolved {
@@ -117,7 +122,6 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			CursorStorePaths:   src.CursorStorePaths,
 			CursorProjectsDirs: src.CursorProjectsDirs,
 			AntigravityRoots:   src.AntigravityRoots,
-			IncludeAgentRuns:   cfg.Index.IncludeAgentRuns,
 		}
 
 		found, warnings := sessions.DiscoverAll(discOpts)
@@ -152,12 +156,12 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 			}
 			seenSessions[dedupeKey] = true
 
-			if isExcluded(ds.WorkingDir, cfg.Index.ExcludePaths) {
+			if excl.match(ds.WorkingDir) {
 				rep.Skipped++
 				continue
 			}
 
-			fp := sessionFingerprint(ds, src.Account, src.SyncEnabled)
+			fp := sessionFingerprint(ds, src.Account, src.SyncEnabled, excl.key)
 			if !opts.Full && fp != "" {
 				if prev, ok, cerr := st.GetCursor(ctx, collectorKey, sourceKey); cerr == nil && ok && prev == fp {
 					rep.Skipped++
@@ -170,7 +174,14 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 				rep.Errors = append(rep.Errors, fmt.Sprintf("%s %s: %v", src.DisplayLabel(), sourceKey, perr))
 				continue
 			}
-			if isExcluded(bundle.Session.WorkspacePath, cfg.Index.ExcludePaths) {
+			if excl.match(bundle.Session.WorkspacePath) {
+				// Some agents (e.g. Claude Code) only reveal the workspace once
+				// parsed: record the cursor so an unchanged excluded session is
+				// not reparsed on every pass. The fingerprint covers the
+				// exclusion rules, so changing them reconsiders it.
+				if fp != "" {
+					_ = st.SetCursor(ctx, collectorKey, sourceKey, fp)
+				}
 				rep.Skipped++
 				continue
 			}
@@ -202,8 +213,11 @@ func Run(ctx context.Context, cfg config.Config, st *store.Store, opts Options) 
 	return rep, nil
 }
 
-func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool) string {
+func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool, excludeKey string) string {
 	h := sha256.New()
+	if excludeKey != "" {
+		fmt.Fprintf(h, "exclude:%s;", excludeKey)
+	}
 	if ds.Agent == model.AgentCodex {
 		// Reparse unchanged rollouts that previously skipped UserMessage items.
 		h.Write([]byte("codex:v2;"))
@@ -230,6 +244,50 @@ func sessionFingerprint(ds sessions.Discovered, account string, syncEnabled bool
 		fmt.Fprintf(h, "file:%s:%d:%d;", f.Path, info.Size(), info.ModTime().UnixNano())
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// excluder skips sessions by workspace path using index.exclude_paths
+// (substrings) and index.exclude_matching (regular expressions).
+type excluder struct {
+	paths    []string
+	patterns []*regexp.Regexp
+	// key identifies the rules for cursor fingerprints; empty when none are set
+	// so existing cursors stay valid.
+	key string
+}
+
+func newExcluder(ic config.IndexConfig) (excluder, error) {
+	patterns, err := ic.ExcludeMatchers()
+	if err != nil {
+		return excluder{}, err
+	}
+	e := excluder{paths: ic.ExcludePaths, patterns: patterns}
+	if len(ic.ExcludePaths) > 0 || len(patterns) > 0 {
+		h := sha256.New()
+		for _, p := range ic.ExcludePaths {
+			fmt.Fprintf(h, "path:%q;", p)
+		}
+		for _, p := range ic.ExcludeMatching {
+			fmt.Fprintf(h, "re:%q;", p)
+		}
+		e.key = hex.EncodeToString(h.Sum(nil))
+	}
+	return e, nil
+}
+
+func (e excluder) match(path string) bool {
+	if path == "" {
+		return false
+	}
+	if isExcluded(path, e.paths) {
+		return true
+	}
+	for _, re := range e.patterns {
+		if re.MatchString(path) {
+			return true
+		}
+	}
+	return false
 }
 
 func isExcluded(path string, excludes []string) bool {
