@@ -942,7 +942,7 @@ func setupSourcesStep(
 				if name != "" {
 					label += "/" + name
 				}
-				syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", label), defaultSync)
+				syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to the sync store?", label), defaultSync)
 				if err != nil {
 					return err
 				}
@@ -999,7 +999,7 @@ func setupSourcesStep(
 		}
 		sc := config.SourceConfig{Agent: agKey, Name: name, Paths: parsedPaths}
 		if syncConfigured {
-			syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to remote folder?", nonEmpty(name, parsedPaths[0])), true)
+			syncIt, err := prompter.PromptYesNo(fmt.Sprintf("  Sync %q sessions to the sync store?", nonEmpty(name, parsedPaths[0])), true)
 			if err != nil {
 				return err
 			}
