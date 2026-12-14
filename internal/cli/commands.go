@@ -657,6 +657,9 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 				"detected_sources":    detectedSources,
 				"detected_candidates": detectedCandidates,
 			}
+			if inc := cfg.IncludedFiles(); len(inc) > 0 {
+				payload["config_includes"] = inc
+			}
 
 			out := cmd.OutOrStdout()
 			if asJSON {
@@ -665,6 +668,9 @@ func newStatusCmd(flags *appFlags) *cobra.Command {
 			fmt.Fprintf(out, "Machine:   %s (%s)\n", cfg.MachineName, cfg.MachineID)
 			if cfgExists {
 				fmt.Fprintf(out, "Config:    %s\n", cfgPath)
+				for _, inc := range cfg.IncludedFiles() {
+					fmt.Fprintf(out, "Includes:  %s\n", inc)
+				}
 			} else {
 				fmt.Fprintf(out, "Config:    %s (not created yet)\n", cfgPath)
 			}
