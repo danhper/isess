@@ -19,9 +19,6 @@ func (c *Config) validate() error {
 		if _, ok := model.ParseAgent(s.Agent); !ok {
 			return fmt.Errorf("index.sources[%d]: unknown agent %q (use claude, codex, cursor, antigravity)", i, s.Agent)
 		}
-		if len(s.AllPaths()) == 0 {
-			return fmt.Errorf("index.sources[%d]: paths is required", i)
-		}
 	}
 	switch c.Sync.Backend {
 	case "", "folder", "s3":
@@ -258,6 +255,13 @@ func resolveSourcesWith(
 		out := make([]ResolvedSource, 0, len(cfg.Index.Sources))
 		for _, sc := range cfg.Index.Sources {
 			slug, _ := model.ParseAgent(sc.Agent)
+			if len(sc.ExplicitPaths()) == 0 {
+				rs := resolveDefaultSource(slug, home, noAgentEnv(getenv), defaultCursorStore, defaultAgyRoots)
+				rs.Account = strings.TrimSpace(sc.Name)
+				rs.SyncEnabled = sc.SyncEnabled()
+				out = append(out, rs)
+				continue
+			}
 			out = append(out, resolveConfiguredSource(slug, sc))
 		}
 		return out, nil
@@ -277,7 +281,7 @@ func resolveConfiguredSource(slug string, sc SourceConfig) ResolvedSource {
 		SyncEnabled: sc.SyncEnabled(),
 	}
 
-	for _, p := range sc.AllPaths() {
+	for _, p := range sc.ExplicitPaths() {
 		switch slug {
 		case model.AgentClaudeCode:
 			if filepath.Base(p) == "projects" {
@@ -395,5 +399,44 @@ func dedupePaths(in []string) []string {
 		seen[c] = true
 		out = append(out, c)
 	}
+	return out
+}
+
+// noAgentEnv hides CLAUDE_CONFIG_DIR and CODEX_HOME. A configured source
+// without paths names an account, so it must resolve to the same directory in
+// every process (the daemon, or a shell where one of those is set for another
+// account) instead of following the caller's environment.
+func noAgentEnv(getenv func(string) string) func(string) string {
+	return func(k string) string {
+		switch k {
+		case "CLAUDE_CONFIG_DIR", "CODEX_HOME":
+			return ""
+		}
+		return getenv(k)
+	}
+}
+
+// defaultSourcePaths returns the root paths an agent uses by default on this
+// machine, in the form [[index.sources]] paths take (e.g. ~/.claude rather than
+// ~/.claude/projects), ignoring CLAUDE_CONFIG_DIR and CODEX_HOME. Used for
+// sources configured without paths.
+func defaultSourcePaths(
+	slug string,
+	home string,
+	getenv func(string) string,
+	defaultCursorStore func() string,
+	defaultAgyRoots func() []string,
+) []string {
+	rs := resolveDefaultSource(slug, home, noAgentEnv(getenv), defaultCursorStore, defaultAgyRoots)
+	var out []string
+	for _, p := range rs.ClaudeProjectsDirs {
+		out = append(out, filepath.Dir(p))
+	}
+	out = append(out, rs.CodexHomeDirs...)
+	for _, p := range rs.CursorProjectsDirs {
+		out = append(out, filepath.Dir(p))
+	}
+	out = append(out, rs.CursorStorePaths...)
+	out = append(out, rs.AntigravityRoots...)
 	return out
 }

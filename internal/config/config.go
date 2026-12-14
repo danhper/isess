@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/danhper/isess/internal/model"
+	"github.com/danhper/isess/internal/sessions"
 )
 
 // Config holds user-level configuration for isess.
@@ -39,7 +42,8 @@ func (c Config) IncludedFiles() []string { return c.includedFiles }
 // sources are indexed, watched, and targeted by `isess skill`. When
 // [[index.sources]] is empty, all default local agent stores are discovered.
 // Use Paths to list one or more directories belonging to the same account (for
-// example, Antigravity + Antigravity CLI, or Cursor IDE + Cursor CLI).
+// example, Antigravity + Antigravity CLI, or Cursor IDE + Cursor CLI). Without
+// Paths, the agent's default locations on this machine are used.
 type SourceConfig struct {
 	Agent string   `toml:"agent"`           // claude, codex, cursor, antigravity (aliases accepted)
 	Name  string   `toml:"name,omitempty"`  // optional account label (e.g. "work", "personal")
@@ -48,8 +52,22 @@ type SourceConfig struct {
 }
 
 // AllPaths returns all non-empty, home-expanded, deduplicated paths configured
-// on this source.
+// on this source, or the agent's default locations when Paths is empty.
 func (s SourceConfig) AllPaths() []string {
+	if paths := s.ExplicitPaths(); len(paths) > 0 {
+		return paths
+	}
+	slug, ok := model.ParseAgent(s.Agent)
+	if !ok {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	return dedupePaths(defaultSourcePaths(slug, home, os.Getenv, sessions.DefaultCursorStorePath, sessions.DefaultAntigravityRoots))
+}
+
+// ExplicitPaths returns the non-empty, home-expanded, deduplicated paths set in
+// config, without falling back to defaults.
+func (s SourceConfig) ExplicitPaths() []string {
 	return dedupePaths(cleanExpandedPaths(s.Paths))
 }
 
