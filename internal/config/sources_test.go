@@ -158,3 +158,76 @@ func TestAntigravityWatchDirsExpandOrcaContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveSourcesWithoutPathsUseDefaults(t *testing.T) {
+	home := t.TempDir()
+	personalDir := filepath.Join(home, ".claude.personal")
+	agyRoot := filepath.Join(home, ".gemini", "antigravity-cli")
+
+	cfg := Default()
+	cfg.Index.Sources = []SourceConfig{
+		{Agent: "claude", Name: "work", Sync: boolPtr(false)},
+		{Agent: "claude", Name: "personal", Paths: []string{personalDir}},
+		{Agent: "codex"},
+		{Agent: "cursor"},
+		{Agent: "antigravity"},
+	}
+	if err := cfg.validate(); err != nil {
+		t.Fatalf("sources without paths should be valid: %v", err)
+	}
+
+	sources, err := resolveSourcesWith(
+		cfg,
+		home,
+		func(k string) string {
+			switch k {
+			case "CODEX_HOME":
+				return filepath.Join(home, "codex-env")
+			case "CLAUDE_CONFIG_DIR":
+				return personalDir
+			}
+			return ""
+		},
+		func() string { return "" },
+		func() []string { return []string{agyRoot} },
+	)
+	if err != nil {
+		t.Fatalf("resolveSourcesWith: %v", err)
+	}
+	if len(sources) != 5 {
+		t.Fatalf("expected 5 sources, got %+v", sources)
+	}
+	if s := sources[0]; s.Account != "work" || s.SyncEnabled || len(s.ClaudeProjectsDirs) != 1 || s.ClaudeProjectsDirs[0] != filepath.Join(home, ".claude", "projects") {
+		t.Fatalf("claude/work should use the default dir and keep name and sync: %+v", s)
+	}
+	if s := sources[1]; s.Account != "personal" || s.ClaudeProjectsDirs[0] != filepath.Join(personalDir, "projects") {
+		t.Fatalf("claude/personal should keep its explicit path: %+v", s)
+	}
+	// CLAUDE_CONFIG_DIR / CODEX_HOME belong to whoever runs isess, not to the
+	// configured account, so path-less sources ignore them.
+	if s := sources[2]; len(s.CodexHomeDirs) != 1 || s.CodexHomeDirs[0] != filepath.Join(home, ".codex") || !s.SyncEnabled {
+		t.Fatalf("codex should use ~/.codex regardless of CODEX_HOME: %+v", s)
+	}
+	if s := sources[3]; len(s.CursorProjectsDirs) != 1 || s.CursorProjectsDirs[0] != filepath.Join(home, ".cursor", "projects") {
+		t.Fatalf("cursor should use the default projects dir: %+v", s)
+	}
+	if s := sources[4]; len(s.AntigravityRoots) != 1 || s.AntigravityRoots[0] != agyRoot {
+		t.Fatalf("antigravity should use the default roots: %+v", s)
+	}
+}
+
+func TestSourceAllPathsFallsBackToDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "other-account"))
+	if got := (SourceConfig{Agent: "claude"}).AllPaths(); len(got) != 1 || got[0] != filepath.Join(home, ".claude") {
+		t.Fatalf("AllPaths() = %v, want [%s]", got, filepath.Join(home, ".claude"))
+	}
+	explicit := filepath.Join(home, ".claude.personal")
+	if got := (SourceConfig{Agent: "claude", Paths: []string{explicit}}).AllPaths(); len(got) != 1 || got[0] != explicit {
+		t.Fatalf("AllPaths() with explicit paths = %v", got)
+	}
+	if got := (SourceConfig{Agent: "claude"}).ExplicitPaths(); len(got) != 0 {
+		t.Fatalf("ExplicitPaths() = %v, want none", got)
+	}
+}

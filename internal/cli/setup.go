@@ -99,6 +99,8 @@ Important rules:
   you want to use (if ` + "`[[index.sources]]`" + ` is omitted, all 4 default agents are
   auto-discovered).
 - Each entry specifies ` + "`paths = [...]`" + ` with one or more directories for that account.
+  Omit paths to use the agent's default location on this machine (CLAUDE_CONFIG_DIR
+  and CODEX_HOME are ignored), so one shared source list works across operating systems.
 - Supported agents & path conventions:
     claude       root dir (~/.claude, ~/.claude.personal) or .../projects
     codex        root dir (~/.codex, ~/.codex.personal) or .../sessions
